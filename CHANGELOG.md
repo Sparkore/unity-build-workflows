@@ -22,6 +22,9 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Fixed
 
+- **The CI workflow can be started by hand.** `platform: None` (validation and
+  tests, no player) was accepted on a push but stopped a `workflow_dispatch`
+  with "Unknown platform 'None'".
 - **The Gradle cache no longer runs on self-hosted runners.** The `Cache
   Gradle` step in `reusable-build-platform.yml` now also requires
   `runner.environment == 'github-hosted'`. A self-hosted runner keeps
