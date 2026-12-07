@@ -449,6 +449,7 @@ jobs:
       uses-docker:             ${{ steps.runners.outputs.uses-docker }}
       runs-on-unitytests:      ${{ steps.runners.outputs.runs-on-unitytests }}
       runs-on-addressables:    ${{ steps.runners.outputs.runs-on-addressables }}
+      runs-on-content:         ${{ steps.runners.outputs.runs-on-content }}
       activation-strategy:     ${{ steps.flow.outputs.activation-strategy }}
       cache-library:           ${{ steps.flow.outputs.cache-library }}
       cache-gradle:            ${{ steps.flow.outputs.cache-gradle }}
@@ -718,6 +719,9 @@ jobs:
           SEL_IOS:           ${{ steps.flow.outputs.build-ios }}
           SEL_TESTS:         ${{ steps.flow.outputs.run-tests }}
           SEL_ADDRESSABLES:  ${{ steps.flow.outputs.build-addressables }}
+          # A content update builds on the runner its platform's player would use (same OS, same
+          # line endings, same asset hashes as the baseline): runs-on-content.
+          RS_CONTENT_PLATFORM: ${{ inputs.remote-content == 'update' && inputs.content-platform || '' }}
           RS_LANE:                      pipeline
           RS_LEGACY_LABELS_BY_PLATFORM: ${{ steps.flow.outputs.runner-labels-by-platform }}
           RS_LEGACY_LABELS_LINUX:       ${{ steps.flow.outputs.runner-labels-linux }}
@@ -944,6 +948,8 @@ jobs:
       # when `build-method` is set), and nothing compared the two. A config that
       # is both inert and wrong looks exactly like one that is working.
       - name: Check app identity
+        # Identity is a player setting: a run that builds no player (content update) has none to check.
+        if: needs.resolve-config.outputs.has-builds == 'true'
         shell: bash
         env:
           PROJECT_PATH: ${{ needs.resolve-config.outputs.project-path }}
@@ -1196,7 +1202,9 @@ jobs:
       content-baseline:        ${{ inputs.content-baseline }}
       content-state-url:       ${{ inputs.content-state-url }}
       content-target-platform: ${{ inputs.content-platform }}
-      node-label:          ${{ needs.resolve-config.outputs.label-addressables }}
+      # A content update (remote-content: update) builds no player, so the node says what it
+      # builds instead of the configuration ("Production" when no environment was given).
+      node-label:          ${{ inputs.remote-content == 'update' && format('Content update {0}', inputs.content-platform) || needs.resolve-config.outputs.label-addressables }}
       configuration:       ${{ needs.resolve-config.outputs.configuration }}
       artifact-type:       ADDRESSABLES
       app-version:         ${{ needs.resolve-config.outputs.app-version }}
@@ -1206,7 +1214,7 @@ jobs:
       project-path:        ${{ needs.resolve-config.outputs.project-path }}
       environment:         ${{ needs.resolve-config.outputs.environment }}
       runner-mode:         ${{ inputs.runner-mode || needs.resolve-config.outputs.runner-mode }}
-      runner-labels:       ${{ needs.resolve-config.outputs.runs-on-addressables || needs.resolve-config.outputs.runner-labels-linux }}
+      runner-labels:       ${{ needs.resolve-config.outputs.runs-on-content || needs.resolve-config.outputs.runs-on-addressables || needs.resolve-config.outputs.runner-labels-linux }}
       build-engine:        ${{ needs.resolve-config.outputs.build-engine }}
       activation-strategy: ${{ needs.resolve-config.outputs.activation-strategy }}
       clean-build:         ${{ fromJSON(needs.resolve-config.outputs.clean-build) }}
