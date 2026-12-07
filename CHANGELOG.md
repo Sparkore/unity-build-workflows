@@ -10,6 +10,20 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [7.2.2] — 2026-12-07
+
+### Fixed
+
+- **Remote content update built on the wrong OS:** the Addressables job of a content update
+  ran on the Addressables runner (macOS for some consumers) while the baseline was built by
+  the player job (Windows for Android). The checkouts differ in line endings, so Unity hashed
+  every text asset differently and an update of one CSV re-shipped 433 entries (23 MB). The
+  job now runs on the runner the `content-platform` player job would get (`runs-on-content`
+  from the runner scheduler, `--content-platform` / `RS_CONTENT_PLATFORM`).
+- The content update job is named `Content update <platform>` instead of the configuration
+  (`Production` when no environment was given).
+- `Validate Unity Project` skips the app identity check when the run builds no player.
+
 ## [7.2.1] — 2026-12-07
 
 ### Fixed

@@ -37,6 +37,12 @@ Every storage holds the same files:
 | Player + new baseline | `remote-content: full` (leave `build-addressables` off) | each platform job builds its content for its own target, stamps the baseline, builds the player, uploads `ServerData/` as `remote-content-<platform>` |
 | Content update | `remote-content: update`, `build-addressables: true`, platform `None`, `content-platform`, `content-baseline`, `content-state-url` | the Addressables job downloads the baseline's state, builds an update for `content-platform`, uploads `remote-content-<platform>` |
 
+A content update runs on the runner the `content-platform` player job would get
+(`runs-on-content`), not on the Addressables runner: the update must be built on the
+OS the baseline was built on. A checkout on another OS has other line endings (Git
+for Windows converts to CRLF), Unity hashes every text asset differently, and the
+update re-ships every asset of the player's groups.
+
 Then the caller runs `publish-content.yml` (see
 `templates/consumer-12-remote-content.yml`), which downloads every
 `remote-content-*` artifact of the run and publishes it.
