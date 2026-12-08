@@ -2,28 +2,34 @@
 """
 publish_content.py
 Upload a remote-content build (Addressables bundles + catalog) to one or more
-storages, optionally point a channel at it, and tell a hub about it.
+storages under a readable version, and tell a hub about it.
 
-The Unity side writes, per build, a `content-build.json` report listing every
-file to publish, with paths in the storage layout shared by game, CI and hub:
+The Unity side writes, per build, a `content-build.json` report (a data
+release: `data-build.json`) listing every file to publish. The storage holds
+versions only; which version each environment serves is decided in the hub,
+which writes `live.json`:
 
-    {project}/{platform}/bundles/{bundle}                     immutable, hashed names
-    {project}/{platform}/builds/{buildId}/...                 one build: catalog, report, state
-    {project}/{platform}/channels/{channel}/{baseline}.json   the manifest a channel serves
-    {project}/{platform}/data/{releaseId}/...                 one data release: data catalog + data-build.json
-    {project}/{platform}/baselines/{appVersion}.json          the baseline of an app version (full builds)
-    {project}/{platform}/baselines/latest.json                the baseline published last
+    {project}/{platform}/bundles/{bundle}          immutable, content-hashed names shared by every version
+    {project}/{platform}/assets/{version}/...      one assets build: catalog, content-build.json, content state
+    {project}/{platform}/data/{version}/...        one data release: data catalog, data-build.json
+    {project}/{platform}/live.json                 written by the hub only: what each environment serves
 
-Publishing a full build (a new baseline, built with its player) also writes the
-two baseline pointers, {"baseline", "buildId", "appVersion", "createdAt"}, so a
-content update can name the players by app version instead of by build id:
-`resolve-baseline` reads them back from the public URL (no secret needed).
+Versions are readable and never reused:
 
-A data release (`remote-content: data`, report `data-build.json`, kind "data")
-is the blueprint data built apart from the assets, in its own catalog. It is
-uploaded and registered the same way; pointing a channel at it is done in the
-hub (content.data.promote), which rewrites the manifest of every baseline of
-the channel after checking the data schema, so --promote-channel refuses it.
+    assets  {appVersion}.{n}         0.0.1.3: the 3rd assets build for app 0.0.1 (the full build that makes
+                                     a baseline is numbered too; its content updates continue the count)
+    data    {blueprintVersion}.{n}   0.0.1.4: the 4th release of blueprint data 0.0.1, the same number on
+                                     every platform of one release
+
+The number is allocated here, at publish time, as the first one free on every
+storage (each version's report is its marker; the hub never deletes a report,
+so there are no gaps). Unity builds into builds/{buildId}/ and data/{releaseId}/;
+the files are uploaded under the version folder and the uploaded report gains
+`version`, `baselineVersion`, `notes` and `commitSubject`. The build id and
+release id stay in the report for traceability.
+
+`resolve-baseline` turns an app version (or an assets version) into the
+baseline of a content update by reading the reports from a public URL.
 
 Storages come from a JSON list (the CONTENT_TARGETS repository variable):
 
@@ -68,15 +74,20 @@ import urllib.request
 from pathlib import Path
 
 REPORT_FILE = "content-build.json"
-BASELINES_DIR = "baselines"
-LATEST_BASELINE = "latest"
-BUILD_ID_PATTERN = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
-APP_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 DATA_REPORT_FILE = "data-build.json"
-MANIFEST_SCHEMA = 1
+PACK_REPORT_FILE = "pack-build.json"
+PACK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+STATE_FILE = "addressables_content_state.bin"
+ASSETS_DIR = "assets"
+DATA_DIR = "data"
+PACKS_DIR = "packs"
+# A version part: letters, digits, '.', '_' and '-' (an app version "0.0.1", a blueprint version "0.0.1").
+VERSION_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# An assets or data version: a version part, then ".{n}".
+NUMBERED_PATTERN = re.compile(r"^([A-Za-z0-9._-]{1,60})\.([0-9]{1,6})$")
+NOTES_MAX = 2000
 
 IMMUTABLE = "public, max-age=31536000, immutable"
-SHORT = "public, max-age=60"
 
 CONTENT_TYPES = {
     ".json": "application/json",
@@ -105,7 +116,7 @@ def content_type(path):
 
 
 def cache_control(storage_path):
-    return SHORT if "/channels/" in storage_path else IMMUTABLE
+    return IMMUTABLE
 
 
 # ── S3 / R2 ──────────────────────────────────────────────────────────────────
@@ -162,11 +173,11 @@ class S3Storage:
                                          method=method, headers=request_headers)
         return self.opener(request, timeout=600)
 
-    def exists(self, key, size):
+    def exists(self, key, size=None):
         try:
             with self._request("HEAD", key) as response:
                 length = response.headers.get("Content-Length")
-                return response.status == 200 and (length is None or int(length) == size)
+                return response.status == 200 and (size is None or length is None or int(length) == size)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return False
@@ -210,9 +221,9 @@ class CcdStorage:
                 return None
             raise
 
-    def exists(self, key, size):
+    def exists(self, key, size=None):
         entry = self._entry(key)
-        return bool(entry) and int(entry.get("content_size", -1)) == size
+        return bool(entry) and (size is None or int(entry.get("content_size", -1)) == size)
 
     def put(self, key, body, ctype, cache):
         payload = {"content_hash": hashlib.md5(body).hexdigest(),
@@ -244,100 +255,168 @@ def make_storage(target, credentials, opener=None):
 
 # ── Publishing ───────────────────────────────────────────────────────────────
 
+def kind_of(report):
+    """assets (a content build), data (a data release) or pack (a content pack)."""
+    kind = report.get("kind")
+    return kind if kind in ("data", "pack") else "assets"
+
+
 def is_data(report):
-    return report.get("kind") == "data"
+    return kind_of(report) == "data"
+
+
+def is_pack(report):
+    return kind_of(report) == "pack"
+
+
+REQUIRED = {
+    "assets": ("project", "platform", "buildId", "baseline", "files"),
+    "data": ("project", "platform", "releaseId", "dataVersion", "files"),
+    "pack": ("project", "platform", "pack", "releaseId", "files"),
+}
 
 
 def load_report(path):
     report = json.loads(Path(path).read_text(encoding="utf-8"))
-    required = ("project", "platform", "releaseId", "dataVersion", "files") if is_data(report) else ("project", "platform", "buildId", "baseline", "files")
-    for field in required:
+    for field in REQUIRED[kind_of(report)]:
         if not report.get(field):
             raise ValueError(f"{path}: '{field}' is missing")
+    if is_pack(report) and not PACK_ID_PATTERN.match(str(report["pack"])):
+        raise ValueError(f"{path}: pack id '{report['pack']}' may hold letters, digits, '_' and '-' only")
     return report
 
 
-def ordered_files(report):
-    """Bundles first, then the build or release folder; the report itself is appended by the caller (last)."""
-    own = DATA_REPORT_FILE if is_data(report) else REPORT_FILE
-    files = [f for f in report["files"] if not f["path"].endswith("/" + own)]
-    return sorted(files, key=lambda f: (0 if "/bundles/" in f["path"] else 1, f["path"]))
+def own_report_file(report):
+    return {"assets": REPORT_FILE, "data": DATA_REPORT_FILE, "pack": PACK_REPORT_FILE}[kind_of(report)]
 
 
-def report_key(report):
+def platform_root(report):
+    return f"{report['project']}/{report['platform']}"
+
+
+def build_folder(report):
+    """Where Unity wrote the build: builds/{buildId}/, data/{releaseId}/ or packs/{pack}/{releaseId}/."""
     if is_data(report):
-        return f"{report['project']}/{report['platform']}/data/{report['releaseId']}/{DATA_REPORT_FILE}"
-    return f"{report['project']}/{report['platform']}/builds/{report['buildId']}/{REPORT_FILE}"
+        return f"{platform_root(report)}/data/{report['releaseId']}/"
+    if is_pack(report):
+        return f"{platform_root(report)}/{PACKS_DIR}/{report['pack']}/{report['releaseId']}/"
+    return f"{platform_root(report)}/builds/{report['buildId']}/"
 
 
-def report_id(report):
-    return report["releaseId"] if is_data(report) else report["buildId"]
+def version_folder(report, version):
+    """assets/{version}/, data/{version}/ or packs/{pack}/{version}/."""
+    root = platform_root(report)
+    if is_pack(report):
+        return f"{root}/{PACKS_DIR}/{report['pack']}/{version}/"
+    return f"{root}/{DATA_DIR if is_data(report) else ASSETS_DIR}/{version}/"
 
 
-def describe(report):
+def version_key(report, version):
+    """The storage key of a version's report: its marker (present = the version exists and is complete)."""
+    return version_folder(report, version) + own_report_file(report)
+
+
+def version_name(stem, number):
+    """{stem}.{n} (assets, data) or {n} alone (a content pack: its id is in the folder)."""
+    return f"{stem}.{number}" if stem else str(number)
+
+
+def stem_of(report, baseline_versions):
+    """The part before ".{n}": the blueprint version (data), the app version (full build) or the baseline's app version
+    (update); "" for a content pack (numbered {n} in its own folder)."""
+    if is_pack(report):
+        return ""
     if is_data(report):
-        return f"Data release {report['releaseId']} ({report['platform']}, data {report['dataVersion']}, schema {report.get('dataSchema', '?')})"
-    return f"Build {report['buildId']} ({report['platform']}, {report.get('mode', '?')}, baseline {report['baseline']})"
+        stem = str(report.get("dataVersion") or "")
+    elif report.get("mode") == "update":
+        baseline_version = baseline_versions.get(report["platform"], "")
+        match = NUMBERED_PATTERN.match(baseline_version)
+        if not match:
+            raise ValueError(f"{report['platform']}: a content update needs the baseline's version (--baseline-versions "
+                             f"'{{\"{report['platform']}\": \"0.0.1.1\"}}'), got '{baseline_version}'")
+        stem = match.group(1)
+    else:
+        stem = str(report.get("appVersion") or "")
+    if not VERSION_PATTERN.match(stem):
+        raise ValueError(f"{report['platform']}: no usable version stem (app or data version) in the report, got '{stem}'")
+    return stem
 
 
-def publish_to(storage, report, root, report_path, dry_run=False):
-    """Uploads the build to one storage. Returns (uploaded, skipped)."""
+def first_free(exists):
+    """The first n >= 1 with exists(n) False, for numbers used without gaps (doubling, then a binary search)."""
+    if not exists(1):
+        return 1
+    low = 1
+    while exists(low * 2):
+        low *= 2
+    high = low * 2
+    while high - low > 1:
+        middle = (low + high) // 2
+        if exists(middle):
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def allocate(storages, reports, stem):
+    """The next free number for these reports (one platform, or every platform of a data release) on every storage."""
+    number = 1
+    for storage in storages:
+        for report in reports:
+            number = max(number, first_free(lambda n: storage.exists(version_key(report, version_name(stem, n)))))
+    return number
+
+
+def versioned(report, version, baseline_version, notes, commit_subject):
+    """The report as uploaded: files moved under the version folder, plus the version fields."""
+    source = build_folder(report)
+    target = version_folder(report, version)
+    out = dict(report)
+    out["version"] = version
+    if kind_of(report) == "assets":
+        out["baselineVersion"] = version if report.get("mode") != "update" else baseline_version
+    if notes:
+        out["notes"] = notes[:NOTES_MAX]
+    if commit_subject:
+        out["commitSubject"] = commit_subject[:200]
+    out["files"] = [dict(f, path=target + f["path"][len(source):]) if f["path"].startswith(source) else dict(f)
+                    for f in report["files"]]
+    return out
+
+
+def publish_to(storage, report, uploaded_report, root, dry_run=False):
+    """Uploads one version to one storage. Returns (uploaded, skipped)."""
     uploaded = skipped = 0
-    for item in ordered_files(report):
-        key = item["path"]
-        local = Path(root) / key
+    moved = {f["path"]: g["path"] for f, g in zip(report["files"], uploaded_report["files"])}
+    own = own_report_file(report)
+    items = [f for f in report["files"] if not f["path"].endswith("/" + own)]
+    items.sort(key=lambda f: (0 if "/bundles/" in f["path"] else 1, f["path"]))
+    for item in items:
+        local = Path(root) / item["path"]
+        key = moved[item["path"]]
         if not local.is_file():
             raise FileNotFoundError(f"{local} (listed in the report) does not exist")
-        immutable_bundle = "/bundles/" in key
-        if immutable_bundle and storage.exists(key, local.stat().st_size):
+        if "/bundles/" in key and storage.exists(key, local.stat().st_size):
             skipped += 1
             continue
         if not dry_run:
             storage.put(key, local.read_bytes(), content_type(key), cache_control(key))
         uploaded += 1
     if not dry_run:
-        storage.put(report_key(report), Path(report_path).read_bytes(), "application/json", IMMUTABLE)
+        storage.put(version_key(report, uploaded_report["version"]), json.dumps(uploaded_report, indent=2).encode(),
+                    "application/json", IMMUTABLE)
     uploaded += 1
     return uploaded, skipped
 
 
-def build_manifest(report, channel, targets):
-    serving = sorted((t for t in targets if t.get("public_base_url")), key=lambda t: (t.get("priority", 0), t["id"]))
-    return {
-        "schema": MANIFEST_SCHEMA,
-        "project": report["project"],
-        "platform": report["platform"],
-        "channel": channel,
-        "baseline": report["baseline"],
-        "buildId": report["buildId"],
-        "blueprintVersion": report.get("blueprintVersion", ""),
-        "createdAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "storages": [{"id": t["id"], "kind": t.get("kind", ""), "baseUrl": t["public_base_url"],
-                      "priority": t.get("priority", 0)} for t in serving],
-    }
-
-
-def manifest_key(report, channel):
-    return f"{report['project']}/{report['platform']}/channels/{channel}/{report['baseline']}.json"
-
-
-def baseline_pointers(report):
-    """The baseline pointers a full build writes: (key, body) for its app version and for latest."""
-    if is_data(report) or report.get("mode") != "full":
-        return []
-    body = json.dumps({
-        "baseline": report["baseline"],
-        "buildId": report["buildId"],
-        "appVersion": report.get("appVersion", ""),
-        "createdAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }, indent=2).encode()
-    names = [LATEST_BASELINE]
-    version = str(report.get("appVersion") or "")
-    if APP_VERSION_PATTERN.match(version) and version != LATEST_BASELINE:
-        names.insert(0, version)
-    else:
-        warn(f"{report['buildId']}: no usable appVersion in the report, only {LATEST_BASELINE}.json points at it")
-    return [(f"{report['project']}/{report['platform']}/{BASELINES_DIR}/{name}.json", body) for name in names]
+def describe(report):
+    if is_pack(report):
+        return f"Pack {report['pack']} {report['version']} ({report['platform']}, pack schema {report.get('packSchema', '?')}, release {report['releaseId']})"
+    if is_data(report):
+        return f"Data {report['version']} ({report['platform']}, blueprint {report['dataVersion']}, schema {report.get('dataSchema', '?')}, release {report['releaseId']})"
+    base = "" if report.get("mode") != "update" else f", for baseline {report.get('baselineVersion')}"
+    return f"Assets {report['version']} ({report['platform']}, {report.get('mode', '?')}{base}, build {report['buildId']})"
 
 
 def public_url(base, key):
@@ -374,8 +453,6 @@ def run_publish(args, opener=None):
     for target in targets:
         if not isinstance(target, dict) or not target.get("id"):
             raise ValueError("every CONTENT_TARGETS entry needs an 'id'")
-    # Every configured storage serves the build, even when --only re-publishes to some of them.
-    all_targets = targets
     only = {s.strip() for s in (args.only or "").split(",") if s.strip()}
     if only:
         unknown = sorted(only - {t["id"] for t in targets})
@@ -384,80 +461,106 @@ def run_publish(args, opener=None):
             return 1
         targets = [t for t in targets if t["id"] in only]
     credentials = parse_json_env(args.credentials_env, {})
+    baseline_versions = json.loads(args.baseline_versions) if args.baseline_versions else {}
+    if not isinstance(baseline_versions, dict):
+        raise ValueError("--baseline-versions must be a JSON object {platform: version}")
 
     if args.report:
         reports = [Path(args.report)]
     else:
-        reports = sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) + sorted(Path(args.root).glob(f"*/*/data/*/{DATA_REPORT_FILE}"))
+        reports = (sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) + sorted(Path(args.root).glob(f"*/*/data/*/{DATA_REPORT_FILE}"))
+                   + sorted(Path(args.root).glob(f"*/*/{PACKS_DIR}/*/*/{PACK_REPORT_FILE}")))
     if not reports:
-        error(f"No {REPORT_FILE} or {DATA_REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
+        error(f"No {REPORT_FILE}, {DATA_REPORT_FILE} or {PACK_REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
         return 1
     loaded = [(path, load_report(path)) for path in reports]
-    if args.promote_channel and any(is_data(r) for _, r in loaded):
-        error("A data release is promoted in the hub (Content > Channels > Promote data), not with --promote-channel.")
+    storages = [(target, make_storage(target, credentials, opener)) for target in targets]
+
+    # Versions: one number per (platform, stem) for assets; one for every platform of a data release or of a content
+    # pack (per pack). A storage that
+    # cannot be read here is left out of this publish (and reported failed): the others still get the version.
+    unreachable = {}
+
+    def reachable():
+        return [storage for target, storage in storages if target["id"] not in unreachable]
+
+    def number_for(group, stem):
+        number = 1
+        for target, storage in storages:
+            if target["id"] in unreachable:
+                continue
+            try:
+                number = max(number, allocate([storage], group, stem))
+            except Exception as exc:
+                unreachable[target["id"]] = str(exc)
+                error(f"Storage '{target['id']}' could not be read to number the version: {exc}")
+        return number
+
+    versions = {}
+    for report in (r for _, r in loaded if kind_of(r) == "assets"):
+        stem = stem_of(report, baseline_versions)
+        versions[id(report)] = version_name(stem, number_for([report], stem))
+    shared = {}   # one number for every platform: data by blueprint version, packs by pack id
+    for report in (r for _, r in loaded if kind_of(r) != "assets"):
+        key = (kind_of(report), report.get("pack") or stem_of(report, baseline_versions))
+        shared.setdefault(key, []).append(report)
+    for (kind, name), group in sorted(shared.items()):
+        stem = "" if kind == "pack" else name
+        number = number_for(group, stem)
+        for report in group:
+            versions[id(report)] = version_name(stem, number)
+    if not reachable():
+        error("No storage could be read: nothing was published.")
         return 1
 
+    notes = (args.notes or "").strip()
+    commit_subject = (args.commit_subject or "").strip()
     failed = False
+    outputs = {}
     for report_path, report in loaded:
-        log(f"{describe(report)}: {len(report['files'])} file(s), {report.get('totalBytes', 0) / 1048576:.1f} MB")
-        results = []
-        published = []
-        for target in targets:
+        uploaded_report = versioned(report, versions[id(report)], baseline_versions.get(report["platform"], ""), notes, commit_subject)
+        kind = kind_of(report) if not is_pack(report) else f"pack-{report['pack']}"
+        outputs[f"{kind}-{report['platform']}"] = uploaded_report["version"]
+        log(f"{describe(uploaded_report)}: {len(report['files'])} file(s), {report.get('totalBytes', 0) / 1048576:.1f} MB")
+        results = [{"id": t["id"], "ok": False, "error": unreachable[t["id"]]} for t, _ in storages if t["id"] in unreachable]
+        failed = failed or bool(unreachable)
+        for target, storage in storages:
+            if target["id"] in unreachable:
+                continue
             try:
-                storage = make_storage(target, credentials, opener)
-                uploaded, skipped = publish_to(storage, report, args.root, report_path, args.dry_run)
-                # After the report: a pointer never names a build that is not complete on that storage.
-                for key, body in baseline_pointers(report):
-                    if not args.dry_run:
-                        storage.put(key, body, "application/json", SHORT)
-                    uploaded += 1
+                uploaded, skipped = publish_to(storage, report, uploaded_report, args.root, args.dry_run)
                 log(f"  {target['id']}: {uploaded} uploaded, {skipped} already there")
                 results.append({"id": target["id"], "ok": True, "uploaded": uploaded, "skipped": skipped})
-                published.append((target, storage))
             except Exception as exc:  # one storage failing must not stop the others
                 failed = True
-                error(f"Storage '{target['id']}' failed for {report_id(report)}: {exc}")
+                error(f"Storage '{target['id']}' failed for {uploaded_report['version']}: {exc}")
                 results.append({"id": target["id"], "ok": False, "error": str(exc)})
-
-        # Promote only once every upload is done, and never send players to a
-        # storage that just failed to receive the build.
-        if args.promote_channel and published:
-            broken = {r["id"] for r in results if not r["ok"]}
-            manifest = build_manifest(report, args.promote_channel,
-                                      [t for t in all_targets if t["id"] not in broken])
-            body = json.dumps(manifest, indent=2).encode()
-            for target, storage in published:
-                try:
-                    if not args.dry_run:
-                        storage.put(manifest_key(report, args.promote_channel), body, "application/json", SHORT)
-                    log(f"  {target['id']}: channel '{args.promote_channel}' -> {report['buildId']}")
-                except Exception as exc:
-                    failed = True
-                    error(f"Storage '{target['id']}' could not promote '{args.promote_channel}': {exc}")
-                    for r in results:
-                        if r["id"] == target["id"]:
-                            r.update(ok=False, error=f"promote failed: {exc}")
 
         hub_url = args.hub_url or os.environ.get("HUB_CONTENT_REGISTER_URL", "")
         hub_token = os.environ.get(args.hub_token_env, "")
         if hub_url and not args.dry_run:
             if not hub_token:
-                warn(f"Hub url set but {args.hub_token_env} is empty: the build is not registered.")
+                warn(f"Hub url set but {args.hub_token_env} is empty: the version is not registered.")
             else:
                 try:
-                    register_with_hub(hub_url, hub_token, report, results, opener)
+                    register_with_hub(hub_url, hub_token, uploaded_report, results, opener)
                     log("  registered with the hub")
-                except Exception as exc:  # the content is published; registering can be redone from the hub (sync)
+                except Exception as exc:  # the content is published; the hub finds it again with Sync
                     warn(f"Hub registration failed: {exc}")
 
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as handle:
-                handle.write(f"### {'Data release' if is_data(report) else 'Remote content'} {report_id(report)} ({report['platform']})\n\n"
-                             "| Storage | Result |\n|---|---|\n")
+                title = f"Pack {report['pack']}" if is_pack(report) else "Data" if is_data(report) else "Assets"
+                handle.write(f"### {title} {uploaded_report['version']} ({report['platform']})\n\n"
+                             f"{notes or commit_subject}\n\n| Storage | Result |\n|---|---|\n")
                 for r in results:
                     handle.write(f"| {r['id']} | {'ok, ' + str(r.get('uploaded')) + ' uploaded' if r['ok'] else 'FAILED: ' + r.get('error', '')} |\n")
-                handle.write("\n")
+                handle.write("\nServe it from Sparkore Hub > Content > Releases.\n\n")
+
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as handle:
+            handle.write(f"versions={json.dumps(outputs, separators=(',', ':'))}\n")
     return 1 if failed else 0
 
 
@@ -476,36 +579,55 @@ def run_fetch_state(args, opener=None):
     return 0
 
 
+def read_public_json(url, opener=None):
+    """A JSON file from a public storage URL, or None when it does not exist (404)."""
+    try:
+        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
 def run_resolve_baseline(args, opener=None):
-    """Turns an app version (empty = the latest) or a build id into the baseline build id and its content state URL."""
+    """Turns an app version, or an assets version of a full build, into the baseline of a content update."""
     wanted = (args.app_version or "").strip()
-    if BUILD_ID_PATTERN.match(wanted):
-        baseline = wanted
-    else:
-        name = wanted or LATEST_BASELINE
-        if not APP_VERSION_PATTERN.match(name):
-            error(f"'{wanted}' is neither an app version nor a build id like 20261207-084322-7c25cc.")
-            return 1
-        url = public_url(args.base_url, f"{args.project}/{args.platform}/{BASELINES_DIR}/{name}.json")
-        try:
-            with (opener or urllib.request.urlopen)(urllib.request.Request(url, headers={"Cache-Control": "no-cache"}), timeout=60) as response:
-                pointer = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            what = f"app version {wanted}" if wanted else "any app version"
-            error(f"No baseline for {what} on {args.platform} (HTTP {exc.code} for {url}). A baseline is published with "
-                  "its player (Build / Development or Release with remote content); a baseline published before "
-                  "toolkit 7.4.0 is named by its build id (Hub > Content > Builds).")
-            return 1
-        except Exception as exc:
-            error(f"Could not read {url}: {exc}")
-            return 1
-        baseline = str(pointer.get("baseline") or "")
-        if not BUILD_ID_PATTERN.match(baseline):
-            error(f"{url} names no baseline build id.")
-            return 1
-    state = public_url(args.base_url, f"{args.project}/{args.platform}/builds/{baseline}/addressables_content_state.bin")
-    log(f"{args.platform}: baseline {baseline}")
-    lines = f"baseline={baseline}\nstate-url={state}\n"
+    report_url = lambda version: public_url(args.base_url, version_folder({"project": args.project, "platform": args.platform}, version) + REPORT_FILE)
+    if not VERSION_PATTERN.match(wanted):
+        error(f"'{wanted}' is not an app version (like 0.0.1) or an assets version (like 0.0.1.1).")
+        return 1
+    seen = {}
+
+    def report_of(version):
+        if version not in seen:
+            seen[version] = read_public_json(report_url(version), opener)
+        return seen[version]
+
+    try:
+        # An app version first: its last full build. "0.0.1" is read as app 0.0.1, never as assets 0.0.1 of app 0.0.
+        last = first_free(lambda n: report_of(f"{wanted}.{n}") is not None) - 1
+        report = next((report_of(f"{wanted}.{n}") for n in range(last, 0, -1) if report_of(f"{wanted}.{n}").get("mode") == "full"), None)
+        if report is None and NUMBERED_PATTERN.match(wanted) and report_of(wanted) is not None:
+            report = report_of(wanted)
+            if report.get("mode") != "full":
+                error(f"Assets {wanted} on {args.platform} is a content update, not a baseline: name its app version or its full build.")
+                return 1
+    except Exception as exc:
+        error(f"Could not read the assets versions of {args.platform}: {exc}")
+        return 1
+    if report is None:
+        error(f"No baseline for {wanted} on {args.platform}: a baseline is published with its player "
+              "(Build / Development or Release with remote content).")
+        return 1
+    version = str(report.get("version") or "")
+    baseline = str(report.get("buildId") or "")
+    if not NUMBERED_PATTERN.match(version) or not baseline:
+        error(f"The report of {wanted} on {args.platform} has no version or build id.")
+        return 1
+    state = public_url(args.base_url, version_folder({"project": args.project, "platform": args.platform}, version) + STATE_FILE)
+    log(f"{args.platform}: baseline {version} (build {baseline})")
+    lines = f"baseline={baseline}\nbaseline-version={version}\nstate-url={state}\n"
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
             handle.write(lines)
@@ -524,7 +646,10 @@ def main(argv=None, opener=None):
     publish.add_argument("--targets", help="storage list JSON (default: CONTENT_TARGETS)")
     publish.add_argument("--only", help="comma-separated storage ids to publish to")
     publish.add_argument("--credentials-env", default="CONTENT_STORAGE_CREDENTIALS")
-    publish.add_argument("--promote-channel", default="", help="also point this channel at the build")
+    publish.add_argument("--baseline-versions", default="", help='content updates: JSON {platform: baseline assets version}, e.g. {"Android": "0.0.1.1"}')
+    publish.add_argument("--notes", default="", help="release notes stored in each uploaded report")
+    publish.add_argument("--commit-subject", default="", help="subject of the built commit, stored in each uploaded report")
+    publish.add_argument("--github-output", default="", help="append versions={kind-platform: version} here")
     publish.add_argument("--hub-url", default="", help="hub endpoint that registers builds (default: HUB_CONTENT_REGISTER_URL)")
     publish.add_argument("--hub-token-env", default="HUB_TOKEN")
     publish.add_argument("--dry-run", action="store_true")
@@ -533,12 +658,12 @@ def main(argv=None, opener=None):
     fetch.add_argument("--url", required=True)
     fetch.add_argument("--out", required=True)
 
-    resolve = sub.add_parser("resolve-baseline", help="find the baseline build id of an app version")
+    resolve = sub.add_parser("resolve-baseline", help="find the baseline of an app version (its last full build)")
     resolve.add_argument("--base-url", required=True, help="public base URL of the primary storage, or a {path} template")
     resolve.add_argument("--project", required=True)
     resolve.add_argument("--platform", required=True)
-    resolve.add_argument("--app-version", default="", help="an app version, a baseline build id, or empty for the latest")
-    resolve.add_argument("--github-output", default="", help="append baseline= and state-url= here (default: stdout)")
+    resolve.add_argument("--app-version", required=True, help="an app version (its last full build) or the assets version of a full build")
+    resolve.add_argument("--github-output", default="", help="append baseline=, baseline-version= and state-url= here (default: stdout)")
 
     args = parser.parse_args(argv)
     try:

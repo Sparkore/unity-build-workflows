@@ -123,11 +123,11 @@ concurrency:
 jobs:
   build:
     name: Dev
-    uses: Cuvara/unity-build-workflows/.github/workflows/unity-pipeline.yml@v7
+    uses: Cuvara/unity-build-workflows/.github/workflows/unity-pipeline.yml@v8
     secrets: inherit
     with:
       project-path: '.'
-      toolkit-ref: 'v7'
+      toolkit-ref: 'v8'
       build-type: development
       platform: ${{ inputs.platform }}
       environment: ${{ inputs.environment }}

@@ -166,15 +166,17 @@ on:
 
       content-mode:
         description: |
-          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update | data. Set, the
+          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update | data | pack. Set, the
           Addressables build runs for the real target platform (not StandaloneLinux64),
           gets CONTENT_MODE / CONTENT_BASELINE / CONTENT_STATE / CONTENT_RELEASE_ID /
-          CONTENT_DATA_VERSION, and the project's ServerData/ is uploaded as the artifact
+          CONTENT_DATA_VERSION / CONTENT_PACK_ID, and the project's ServerData/ is uploaded as the artifact
           remote-content-<platform>.
           full = a new baseline built with the player (needs build-addressables);
           update = a content update for content-baseline (platform=Addressables);
           data = a data release content-release-id (platform=Addressables): the blueprint
-                 data alone, in its own catalog (data/<release id>/data-build.json).
+                 data alone, in its own catalog (data/<release id>/data-build.json);
+          pack = a content pack content-pack-id (platform=Addressables): its groups in their
+                 own catalog, not tied to a player build (packs/<id>/<release id>/pack-build.json).
         required: false
         default: ''
         type: string
@@ -188,7 +190,8 @@ on:
       content-state-url:
         description: |
           Remote content update: public URL of that baseline's addressables_content_state.bin
-          (…/builds/<baseline>/addressables_content_state.bin on a storage). Needs no secret.
+          (…/assets/<baseline version>/addressables_content_state.bin on a storage; resolve-baseline
+          prints it). Needs no secret.
         required: false
         default: ''
         type: string
@@ -207,6 +210,12 @@ on:
 
       content-data-version:
         description: "Data release (content-mode data): the blueprint data version to build; empty = the project's active one."
+        required: false
+        default: ''
+        type: string
+
+      content-pack-id:
+        description: "Content pack (content-mode pack): the pack id of the project's RemoteContentConfig (letters, digits, '_', '-'). content-release-id is then p-YYYYMMDD-HHMMSS-xxxxxx."
         required: false
         default: ''
         type: string
@@ -579,6 +588,7 @@ jobs:
       CONTENT_BASELINE:     ${{ inputs.content-baseline }}
       CONTENT_RELEASE_ID:   ${{ inputs.content-release-id }}
       CONTENT_DATA_VERSION: ${{ inputs.content-data-version }}
+      CONTENT_PACK_ID:      ${{ inputs.content-pack-id }}
       CONTENT_BUILD_TARGET: ${{ inputs.content-mode != '' && (inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform) || '' }}
 
     outputs:
@@ -1087,8 +1097,8 @@ jobs:
             exit 1
           fi
           case "${CONTENT_MODE}" in
-            full|update|data) ;;
-            *) echo "::error::content-mode must be '', full, update or data (got '${CONTENT_MODE}')"; exit 1 ;;
+            full|update|data|pack) ;;
+            *) echo "::error::content-mode must be '', full, update, data or pack (got '${CONTENT_MODE}')"; exit 1 ;;
           esac
           if [[ -z "${CONTENT_BUILD_TARGET}" ]]; then
             echo "::error::Remote content with platform=Addressables needs content-target-platform."
@@ -1124,6 +1134,17 @@ jobs:
             fi
             PARAMS="${PARAMS} -contentReleaseId ${CONTENT_RELEASE_ID}"
             [[ -z "${CONTENT_DATA_VERSION}" ]] || PARAMS="${PARAMS} -contentDataVersion ${CONTENT_DATA_VERSION}"
+          fi
+          if [[ "${CONTENT_MODE}" == "pack" ]]; then
+            if [[ ! "${CONTENT_PACK_ID}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+              echo "::error::A content pack needs content-pack-id (letters, digits, '_' and '-'; got '${CONTENT_PACK_ID}')."
+              exit 1
+            fi
+            if [[ ! "${CONTENT_RELEASE_ID}" =~ ^p-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
+              echo "::error::A content pack needs content-release-id like p-20261207-112954-436bba (got '${CONTENT_RELEASE_ID}')."
+              exit 1
+            fi
+            PARAMS="${PARAMS} -contentPackId ${CONTENT_PACK_ID} -contentReleaseId ${CONTENT_RELEASE_ID}"
           fi
           # Stale output of an earlier run on a self-hosted runner would be uploaded again.
           rm -rf "${PROJECT}/ServerData"
@@ -1725,8 +1746,8 @@ jobs:
         if: ${{ inputs.content-mode != '' && steps.ios-guard.outputs.blocked != 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          # A data release gets its own name: one run may build the assets update and the data of a platform.
-          name: remote-content-${{ inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform }}${{ inputs.content-mode == 'data' && '-data' || '' }}
+          # A data release and a pack get their own name: one run may build a platform's assets update, data and packs.
+          name: remote-content-${{ inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform }}${{ inputs.content-mode == 'data' && '-data' || '' }}${{ inputs.content-mode == 'pack' && format('-pack-{0}', inputs.content-pack-id) || '' }}
           path: ${{ inputs.project-path }}/ServerData/
           if-no-files-found: error
           retention-days: ${{ inputs.artifact-retention-days }}

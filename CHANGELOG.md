@@ -10,6 +10,35 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [8.0.0] — 2026-12-08
+
+### Changed — **BREAKING**
+
+- **Remote content is stored by version.** Assets versions `{appVersion}.{n}` (`0.0.1.3`)
+  go to `{project}/{platform}/assets/{version}/`, data versions `{blueprintVersion}.{n}`
+  (`0.0.1.4`, one number for every platform of a release) to `data/{version}/`. `publish`
+  allocates the number (first free on every storage) and writes `version`,
+  `baselineVersion`, `notes` and `commitSubject` into the uploaded report.
+- **CI no longer serves content.** `publish-content.yml` loses `promote-channel` and the
+  script loses `--promote-channel`; the `channels/` manifests and `baselines/` pointers
+  are no longer written. A hub chooses what each environment serves (`live.json`).
+  Consumers: remove `promote-channel` from their `publish-content.yml` calls.
+- `resolve-baseline` needs `--app-version` (an app version: its last full build; or the
+  assets version of a full build) and also prints `baseline-version=`.
+- A content update needs `--baseline-versions` (`publish-content.yml` input
+  `baseline-versions`), which the Content / Release template passes from its plan.
+
+### Added
+
+- `publish-content.yml`: inputs `notes`, `baseline-versions`; output `versions`. One
+  publish per repository at a time (versions are numbered there).
+- Content / Release template: input `notes` (also in the run name).
+- **Content packs**: `remote-content: pack` / `content-mode: pack` with `content-pack-id`
+  builds one pack (its own catalog, not tied to an app build); `publish` uploads it to
+  `packs/{pack}/{n}/` (one number for every platform). Content / Release template: option
+  `Pack` and input `pack`. The native lanes now also pass `-contentReleaseId`,
+  `-contentDataVersion` and `-contentPackId` to Unity, like the docker lane.
+
 ## [7.4.0] — 2026-12-08
 
 ### Added

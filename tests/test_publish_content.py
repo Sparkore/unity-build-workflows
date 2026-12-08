@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts" / "content"))
 import publish_content as pc  # noqa: E402
 
 PROJECT, PLATFORM, BUILD = "game", "Android", "20260101-000000-abcdef"
+ASSETS = f"{PROJECT}/{PLATFORM}/assets/1.2.0.1"
 
 
 class FakeResponse:
@@ -89,7 +90,7 @@ def make_build(tmp_path, mode="full"):
         {"path": f"{PROJECT}/{PLATFORM}/builds/{BUILD}/catalog_content.hash", "size": 1, "md5": ""},
     ]
     report = {"schema": 1, "project": PROJECT, "platform": PLATFORM, "buildId": BUILD, "baseline": BUILD,
-              "mode": mode, "blueprintVersion": "0.0.1", "totalBytes": 15, "files": files}
+              "mode": mode, "appVersion": "1.2.0", "blueprintVersion": "0.0.1", "totalBytes": 15, "files": files}
     (build_dir / "content-build.json").write_text(json.dumps(report))
     return root
 
@@ -112,9 +113,10 @@ def publish(tmp_path, monkeypatch, net, targets=(R2,), extra=()):
 def test_uploads_bundles_first_and_report_last(tmp_path, monkeypatch):
     net = FakeNet()
     assert publish(tmp_path, monkeypatch, net) == 0
-    urls = [r.full_url for r in net.puts() if "/baselines/" not in r.full_url]
+    urls = [r.full_url for r in net.puts()]
     assert urls[0].endswith("/bundles/remote_abc.bundle")
-    assert urls[-1].endswith(f"/builds/{BUILD}/content-build.json")
+    assert urls[-1].endswith(f"/{ASSETS}/content-build.json")
+    assert not any("/builds/" in u for u in urls), "the build folder is renamed to its version on upload"
     assert all(u.startswith("https://acc.r2.cloudflarestorage.com/content/game/Android/") for u in urls)
 
 
@@ -122,8 +124,7 @@ def test_bundles_and_builds_are_immutable(tmp_path, monkeypatch):
     net = FakeNet()
     publish(tmp_path, monkeypatch, net)
     for request in net.puts():
-        if "/baselines/" not in request.full_url:   # the pointers move: short cache
-            assert request.get_header("Cache-control") == pc.IMMUTABLE
+        assert request.get_header("Cache-control") == pc.IMMUTABLE
 
 
 def test_existing_bundle_is_skipped(tmp_path, monkeypatch, capsys):
@@ -133,34 +134,13 @@ def test_existing_bundle_is_skipped(tmp_path, monkeypatch, capsys):
     assert "1 already there" in capsys.readouterr().out
 
 
-def test_promote_writes_short_lived_manifest_with_serving_storages(tmp_path, monkeypatch):
-    net = FakeNet()
-    assert publish(tmp_path, monkeypatch, net, targets=(R2, CCD), extra=["--promote-channel", "dev"]) == 0
-    manifests = [r for r in net.puts() if f"/channels/dev/{BUILD}.json" in r.full_url]
-    assert manifests, "the R2 manifest was not written"
-    r2_manifest = manifests[0]
-    assert r2_manifest.get_header("Cache-control") == pc.SHORT
-    body = json.loads(r2_manifest.data)
-    assert body["buildId"] == BUILD and body["channel"] == "dev" and body["schema"] == 1
-    assert [s["id"] for s in body["storages"]] == ["r2", "ccd"]
-
-
 def test_ccd_uploads_through_signed_url(tmp_path, monkeypatch):
     net = FakeNet()
     assert publish(tmp_path, monkeypatch, net, targets=(CCD,)) == 0
     signed = [r for r in net.puts() if r.full_url == "https://upload.example/x"]
-    assert len(signed) == 5   # bundle, catalog .bin, .hash, report, baselines/latest.json
+    assert len(signed) == 4   # bundle, catalog .bin, .hash, report
     creates = [r for r in net.requests if r.get_method() == "POST" and r.full_url.endswith("/entries/")]
     assert creates and creates[0].get_header("Authorization").startswith("Basic ")
-
-
-def test_ccd_promote_updates_an_existing_manifest(tmp_path, monkeypatch):
-    net = FakeNet(ccd_existing=(f"channels/dev/{BUILD}.json",))
-    assert publish(tmp_path, monkeypatch, net, targets=(CCD,), extra=["--promote-channel", "dev"]) == 0
-    updates = [r for r in net.requests if r.get_method() == "PUT" and "entry_by_path" in r.full_url]
-    assert len(updates) == 1 and "path" not in json.loads(updates[0].data)
-    creates = [r for r in net.requests if r.get_method() == "POST" and r.full_url.endswith("/entries/")]
-    assert all(json.loads(r.data)["path"] for r in creates)
 
 
 def test_one_storage_failing_does_not_stop_the_other(tmp_path, monkeypatch):
@@ -198,7 +178,9 @@ def test_hub_registration(tmp_path, monkeypatch):
     assert publish(tmp_path, monkeypatch, net, extra=["--hub-url", "https://hub.example/api/content"]) == 0
     hub = [r for r in net.requests if r.full_url == "https://hub.example/api/content"]
     assert hub and hub[0].get_header("Authorization") == "Bearer tok"
-    assert json.loads(hub[0].data)["report"]["buildId"] == BUILD
+    sent = json.loads(hub[0].data)["report"]
+    assert sent["buildId"] == BUILD and sent["version"] == "1.2.0.1" and sent["baselineVersion"] == "1.2.0.1"
+    assert all(f["path"].startswith(f"{ASSETS}/") or "/bundles/" in f["path"] for f in sent["files"])
 
 
 def test_dry_run_uploads_nothing(tmp_path, monkeypatch):
@@ -217,43 +199,11 @@ def test_fetch_state(tmp_path):
     assert out.read_bytes() == b"STATE"
 
 
-# ── Promotion, --only, secrets on failure, Python 3.8 ────────────────────────
+# ── --only, secrets on failure, Python 3.8 ───────────────────────────────────
 
-def manifest_bodies(net):
-    return {r.full_url: json.loads(r.data) for r in net.puts() if f"/channels/dev/{BUILD}.json" in r.full_url}
-
-
-S3 = {"id": "s3", "kind": "s3", "endpoint": "https://s3.example.org", "bucket": "b",
-      "public_base_url": "https://b.example.org", "priority": 2}
-
-
-def test_promote_happens_after_every_upload(tmp_path, monkeypatch):
+def test_only_publishes_to_the_named_storage(tmp_path, monkeypatch):
     net = FakeNet()
-    monkeypatch.setitem(CREDS, "s3", {"access_key_id": "A", "secret_access_key": "B"})
-    assert publish(tmp_path, monkeypatch, net, targets=(R2, S3), extra=["--promote-channel", "dev"]) == 0
-    urls = [r.full_url for r in net.puts()]
-    first_manifest = min(i for i, u in enumerate(urls) if "/channels/" in u)
-    last_report = max(i for i, u in enumerate(urls) if u.endswith("/content-build.json"))
-    assert first_manifest > last_report, "a channel was promoted before every storage had the build"
-    assert sum("/channels/" in u for u in urls) == 2
-
-
-def test_promote_skips_and_omits_a_storage_that_failed(tmp_path, monkeypatch):
-    net = FakeNet(fail_host="r2.cloudflarestorage.com")
-    assert publish(tmp_path, monkeypatch, net, targets=(R2, CCD), extra=["--promote-channel", "dev"]) == 1
-    manifests = [json.loads(r.data) for r in net.requests
-                 if r.data and b'"channel": "dev"' in r.data]
-    assert manifests, "the storage that got the build was not promoted"
-    assert all([s["id"] for s in m["storages"]] == ["ccd"] for m in manifests), \
-        "players were pointed at a storage that failed to receive the build"
-
-
-def test_only_republish_keeps_every_storage_in_the_manifest(tmp_path, monkeypatch):
-    net = FakeNet()
-    assert publish(tmp_path, monkeypatch, net, targets=(R2, CCD),
-                   extra=["--only", "r2", "--promote-channel", "dev"]) == 0
-    bodies = manifest_bodies(net)
-    assert bodies and all([s["id"] for s in b["storages"]] == ["r2", "ccd"] for b in bodies.values())
+    assert publish(tmp_path, monkeypatch, net, targets=(R2, CCD), extra=["--only", "r2"]) == 0
     assert not any("ccd/management" in r.full_url for r in net.requests), "--only r2 touched ccd"
 
 
@@ -278,7 +228,7 @@ def test_secrets_are_never_printed_even_when_storages_fail(tmp_path, monkeypatch
     monkeypatch.setenv("HUB_TOKEN", "HUBTOKENSENTINEL")
     for net in (FakeNet(), FakeNet(fail_host="example")):
         pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2, CCD]),
-                 "--promote-channel", "dev", "--hub-url", "https://hub.example/api"], opener=net)
+                 "--hub-url", "https://hub.example/api"], opener=net)
     out = capsys.readouterr()
     text = out.out + out.err + summary.read_text(encoding="utf-8")
     for value in ("AKIDSENTINEL123", "SECRETSENTINEL456", "CCDKEYSENTINEL", "CCDSECRETSENTINEL",
@@ -339,9 +289,9 @@ def test_data_release_uploads_bundles_first_and_its_report_last(tmp_path, monkey
     puts = net.puts()
     urls = [r.full_url for r in puts]
     assert urls[0].endswith("/bundles/blueprint_all.bundle")
-    assert urls[-1].endswith(f"/data/{RELEASE}/data-build.json")
+    assert urls[-1].endswith(f"/{PROJECT}/{PLATFORM}/data/0.0.2.1/data-build.json")
     assert sum(u.endswith("data-build.json") for u in urls) == 1
-    # The release folder is immutable (a new release gets a new id); its bundle too.
+    # A version folder is immutable (a new release gets a new number); its bundle too.
     assert all(r.get_header("Cache-control") == pc.IMMUTABLE for r in puts)
 
 
@@ -355,8 +305,8 @@ def test_assets_build_and_data_release_in_one_root_are_both_published(tmp_path, 
     net = FakeNet()
     assert publish_data(tmp_path, monkeypatch, net, with_build=True) == 0
     urls = [r.full_url for r in net.puts()]
-    assert any(u.endswith(f"/builds/{BUILD}/content-build.json") for u in urls)
-    assert any(u.endswith(f"/data/{RELEASE}/data-build.json") for u in urls)
+    assert any(u.endswith(f"/{ASSETS}/content-build.json") for u in urls)
+    assert any(u.endswith(f"/{PROJECT}/{PLATFORM}/data/0.0.2.1/data-build.json") for u in urls)
 
 
 def test_data_release_registers_with_the_hub_as_kind_data(tmp_path, monkeypatch):
@@ -365,14 +315,8 @@ def test_data_release_registers_with_the_hub_as_kind_data(tmp_path, monkeypatch)
     hub = [r for r in net.requests if r.full_url == "https://hub.example/api/content"]
     body = json.loads(hub[0].data)
     assert body["report"]["kind"] == "data" and body["report"]["releaseId"] == RELEASE
+    assert body["report"]["version"] == "0.0.2.1" and "baselineVersion" not in body["report"]
     assert body["storages"] == [{"id": "r2", "ok": True, "uploaded": 4, "skipped": 0}]  # 3 files + the report
-
-
-def test_data_release_cannot_be_promoted_from_ci(tmp_path, monkeypatch, capsys):
-    net = FakeNet()
-    assert publish_data(tmp_path, monkeypatch, net, extra=["--promote-channel", "dev"]) == 1
-    assert not net.requests
-    assert "promoted in the hub" in capsys.readouterr().err
 
 
 def test_data_report_needs_its_fields(tmp_path):
@@ -384,46 +328,95 @@ def test_data_report_needs_its_fields(tmp_path):
         pc.load_report(path)
 
 
-# ── Baseline pointers and resolve-baseline ───────────────────────────────────
+# ── Versions ─────────────────────────────────────────────────────────────────
 
-def test_a_full_build_points_its_app_version_and_latest_at_itself_after_the_report(tmp_path, monkeypatch):
-    root = make_build(tmp_path)
-    report_path = root / PROJECT / PLATFORM / "builds" / BUILD / "content-build.json"
-    report = json.loads(report_path.read_text())
-    report_path.write_text(json.dumps(dict(report, appVersion="1.2.0")))
+def test_first_free_finds_the_number_after_the_last_used_one():
+    for used in (0, 1, 2, 3, 7, 8, 9, 100):
+        calls = []
+        assert pc.first_free(lambda n: calls.append(n) or n <= used) == used + 1
+        assert len(calls) < 20
+
+
+def test_the_next_free_number_on_every_storage_is_used(tmp_path, monkeypatch):
+    # r2 has 1.2.0.1-3, ccd has 1.2.0.1-4: the version is 1.2.0.5 on both.
+    existing = {f"/assets/1.2.0.{n}/content-build.json": 1 for n in (1, 2, 3)}
+    net = FakeNet(existing=existing, ccd_existing=tuple(f"assets/1.2.0.{n}/content-build.json" for n in (1, 2, 3, 4)))
+    assert publish(tmp_path, monkeypatch, net, targets=(R2, CCD)) == 0
+    reports = [json.loads(r.data) for r in net.requests if r.data and b'"version"' in r.data and b'"buildId"' in r.data]
+    assert reports and all(r["version"] == "1.2.0.5" for r in reports)
+
+
+def test_an_update_continues_the_count_of_its_baselines_app_version(tmp_path, monkeypatch):
+    root = make_build(tmp_path, mode="update")
+    path = root / PROJECT / PLATFORM / "builds" / BUILD / "content-build.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), appVersion="9.9.9", baseline="20250101-000000-aaaaaa")))
     monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
-    monkeypatch.delenv("HUB_CONTENT_REGISTER_URL", raising=False)
+    net = FakeNet(existing={"/assets/1.2.0.1/content-build.json": 1})
+    argv = ["publish", "--root", str(root), "--targets", json.dumps([R2]), "--baseline-versions", json.dumps({PLATFORM: "1.2.0.1"})]
+    assert pc.main(argv, opener=net) == 0
+    report = json.loads(net.puts()[-1].data)
+    assert report["version"] == "1.2.0.2" and report["baselineVersion"] == "1.2.0.1" and report["mode"] == "update"
+
+
+def test_an_update_without_its_baseline_version_is_refused(tmp_path, monkeypatch, capsys):
+    root = make_build(tmp_path, mode="update")
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
     net = FakeNet()
-    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2])], opener=net) == 0
-    puts = net.puts()
-    urls = [r.full_url for r in puts]
-    assert urls[-2].endswith(f"/{PROJECT}/{PLATFORM}/baselines/1.2.0.json")
-    assert urls[-1].endswith(f"/{PROJECT}/{PLATFORM}/baselines/latest.json")
-    assert urls[-3].endswith("/content-build.json")
-    pointer = json.loads(puts[-1].data)
-    assert pointer["baseline"] == BUILD and pointer["appVersion"] == "1.2.0"
-    assert puts[-1].headers["Cache-control"] == pc.SHORT
+    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2])], opener=net) == 1
+    assert net.puts() == []
+    assert "baseline's version" in capsys.readouterr().err
 
 
-def test_an_update_writes_no_baseline_pointer(tmp_path, monkeypatch):
-    root = tmp_path / "x"
-    report = {"project": PROJECT, "platform": PLATFORM, "buildId": BUILD, "baseline": "20250101-000000-aaaaaa", "mode": "update"}
-    assert pc.baseline_pointers(report) == []
-    assert pc.baseline_pointers({"kind": "data", "mode": "full"}) == []
-    only_latest = pc.baseline_pointers(dict(report, mode="full", appVersion="../x"))
-    assert [k for k, _ in only_latest] == [f"{PROJECT}/{PLATFORM}/baselines/latest.json"]
+def test_one_data_release_gets_the_same_number_on_every_platform(tmp_path, monkeypatch):
+    root = tmp_path / "ServerData"
+    make_data_release(root)
+    ios = root / PROJECT / "iOS" / "data" / RELEASE
+    ios.mkdir(parents=True)
+    (root / PROJECT / "iOS" / "bundles").mkdir(parents=True)
+    (root / PROJECT / "iOS" / "bundles" / "blueprint_ios.bundle").write_bytes(b"I")
+    (ios / "catalog_data.bin").write_bytes(b"c")
+    (ios / "data-build.json").write_text(json.dumps({
+        "schema": 1, "kind": "data", "project": PROJECT, "platform": "iOS", "releaseId": RELEASE, "dataVersion": "0.0.2",
+        "dataSchema": 1, "files": [{"path": f"{PROJECT}/iOS/bundles/blueprint_ios.bundle", "size": 1, "md5": ""},
+                                   {"path": f"{PROJECT}/iOS/data/{RELEASE}/catalog_data.bin", "size": 1, "md5": ""}]}))
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
+    # iOS already has 0.0.2.1 and 0.0.2.2, Android none: both get 0.0.2.3.
+    net = FakeNet(existing={f"/{PROJECT}/iOS/data/0.0.2.{n}/data-build.json": 1 for n in (1, 2)})
+    out = tmp_path / "out.txt"
+    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2]), "--github-output", str(out)], opener=net) == 0
+    assert json.loads(out.read_text().split("=", 1)[1]) == {"data-Android": "0.0.2.3", "data-iOS": "0.0.2.3"}
 
 
-class PointerNet:
-    def __init__(self, pointers):
-        self.pointers = pointers
+def test_notes_and_commit_subject_go_into_the_uploaded_report(tmp_path, monkeypatch):
+    net = FakeNet()
+    assert publish(tmp_path, monkeypatch, net, extra=["--notes", "Boss HP +10%", "--commit-subject", "Balance pass"]) == 0
+    report = json.loads(net.puts()[-1].data)
+    assert report["notes"] == "Boss HP +10%" and report["commitSubject"] == "Balance pass"
+
+
+def test_a_report_without_an_app_version_is_refused(tmp_path, monkeypatch, capsys):
+    root = make_build(tmp_path)
+    path = root / PROJECT / PLATFORM / "builds" / BUILD / "content-build.json"
+    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "appVersion"}))
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
+    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2])], opener=FakeNet()) == 1
+    assert "no usable version stem" in capsys.readouterr().err
+
+
+# ── resolve-baseline ─────────────────────────────────────────────────────────
+
+class ReportNet:
+    """Serves assets reports by version: {version: report}; anything else is a 404."""
+
+    def __init__(self, reports):
+        self.reports = reports
         self.urls = []
 
     def __call__(self, request, timeout=None):
         self.urls.append(request.full_url)
-        for fragment, body in self.pointers.items():
-            if fragment in request.full_url:
-                return FakeResponse(200, json.dumps(body).encode())
+        for version, report in self.reports.items():
+            if f"/assets/{version}/content-build.json" in request.full_url:
+                return FakeResponse(200, json.dumps(dict(report, version=version)).encode())
         raise urllib.error.HTTPError(request.full_url, 404, "nf", {}, io.BytesIO())
 
 
@@ -435,30 +428,76 @@ def resolve(tmp_path, net, version, base="https://cdn.example.com"):
     return code, (out.read_text() if out.exists() else "")
 
 
-def test_resolve_an_app_version_and_the_latest(tmp_path):
-    net = PointerNet({"/baselines/1.2.0.json": {"baseline": BUILD}, "/baselines/latest.json": {"baseline": "20260202-000000-bbbbbb"}})
-    code, out = resolve(tmp_path, net, "1.2.0")
+VERSIONS = {"1.2.0.1": {"mode": "full", "buildId": "20260101-000000-aaaaaa"},
+            "1.2.0.2": {"mode": "update", "buildId": "20260102-000000-bbbbbb"},
+            "1.2.0.3": {"mode": "full", "buildId": BUILD},
+            "1.2.0.4": {"mode": "update", "buildId": "20260104-000000-dddddd"}}
+
+
+def test_resolve_an_app_version_gives_its_last_full_build(tmp_path):
+    code, out = resolve(tmp_path, ReportNet(VERSIONS), "1.2.0")
     assert code == 0
-    assert f"baseline={BUILD}\n" in out
-    assert f"state-url=https://cdn.example.com/{PROJECT}/{PLATFORM}/builds/{BUILD}/addressables_content_state.bin\n" in out
-    code, out = resolve(tmp_path / "l", net, "")
-    assert code == 0 and "baseline=20260202-000000-bbbbbb" in out
-    assert net.urls == [f"https://cdn.example.com/{PROJECT}/{PLATFORM}/baselines/1.2.0.json",
-                        f"https://cdn.example.com/{PROJECT}/{PLATFORM}/baselines/latest.json"]
+    assert f"baseline={BUILD}\n" in out and "baseline-version=1.2.0.3\n" in out
+    assert f"state-url=https://cdn.example.com/{PROJECT}/{PLATFORM}/assets/1.2.0.3/addressables_content_state.bin\n" in out
 
 
-def test_resolve_a_build_id_needs_no_lookup_and_fills_a_path_template(tmp_path):
-    net = PointerNet({})
-    code, out = resolve(tmp_path, net, BUILD, base="https://ccd.example/entry/?path={path}")
-    assert code == 0 and net.urls == []
-    assert f"state-url=https://ccd.example/entry/?path={PROJECT}/{PLATFORM}/builds/{BUILD}/addressables_content_state.bin" in out
+def test_resolve_a_full_builds_version_and_fill_a_path_template(tmp_path):
+    code, out = resolve(tmp_path, ReportNet(VERSIONS), "1.2.0.1", base="https://ccd.example/entry/?path={path}")
+    assert code == 0 and "baseline-version=1.2.0.1\n" in out
+    assert f"state-url=https://ccd.example/entry/?path={PROJECT}/{PLATFORM}/assets/1.2.0.1/addressables_content_state.bin" in out
 
 
-def test_resolve_fails_clearly_for_an_unknown_version_or_a_bad_value(tmp_path, capsys):
-    code, out = resolve(tmp_path, PointerNet({}), "9.9.9")
+def test_resolve_refuses_an_update_unknown_versions_and_bad_values(tmp_path, capsys):
+    code, out = resolve(tmp_path, ReportNet(VERSIONS), "1.2.0.2")
     assert code == 1 and out == ""
-    assert "No baseline for app version 9.9.9 on Android" in capsys.readouterr().err
-    code, _ = resolve(tmp_path / "b", PointerNet({}), "1.0 beta")
+    assert "content update, not a baseline" in capsys.readouterr().err
+    code, _ = resolve(tmp_path / "u", ReportNet(VERSIONS), "9.9.9")
+    assert code == 1 and "No baseline for 9.9.9 on Android" in capsys.readouterr().err
+    code, _ = resolve(tmp_path / "b", ReportNet({}), "1.0 beta")
     assert code == 1
-    code, _ = resolve(tmp_path / "c", PointerNet({"/latest.json": {"baseline": "nope"}}), "")
-    assert code == 1
+
+
+# ── Content packs ────────────────────────────────────────────────────────────
+
+PACK_RELEASE = "p-20260101-000000-abcdef"
+
+
+def make_pack(root, platform=PLATFORM, pack="halloween"):
+    base = root / PROJECT / platform
+    (base / "bundles").mkdir(parents=True, exist_ok=True)
+    folder = base / "packs" / pack / PACK_RELEASE
+    folder.mkdir(parents=True)
+    (base / "bundles" / f"{pack}_{platform}.bundle").write_bytes(b"P" * 6)
+    (folder / "catalog_pack.json").write_bytes(b"c" * 2)
+    files = [{"path": f"{PROJECT}/{platform}/bundles/{pack}_{platform}.bundle", "size": 6, "md5": ""},
+             {"path": f"{PROJECT}/{platform}/packs/{pack}/{PACK_RELEASE}/catalog_pack.json", "size": 2, "md5": ""}]
+    (folder / "pack-build.json").write_text(json.dumps({
+        "schema": 1, "kind": "pack", "project": PROJECT, "platform": platform, "pack": pack, "releaseId": PACK_RELEASE,
+        "packSchema": 1, "catalog": "catalog_pack.json", "totalBytes": 8, "files": files}))
+
+
+def test_a_pack_is_numbered_per_pack_with_one_number_for_every_platform(tmp_path, monkeypatch):
+    root = tmp_path / "ServerData"
+    make_pack(root)
+    make_pack(root, platform="iOS")
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
+    # iOS already has halloween 1 and 2: both platforms get 3.
+    net = FakeNet(existing={f"/{PROJECT}/iOS/packs/halloween/{n}/pack-build.json": 1 for n in (1, 2)})
+    out = tmp_path / "out.txt"
+    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2]), "--github-output", str(out)], opener=net) == 0
+    assert json.loads(out.read_text().split("=", 1)[1]) == {"pack-halloween-Android": "3", "pack-halloween-iOS": "3"}
+    urls = [r.full_url for r in net.puts()]
+    assert any(u.endswith(f"/{PROJECT}/Android/packs/halloween/3/catalog_pack.json") for u in urls)
+    assert any(u.endswith(f"/{PROJECT}/iOS/packs/halloween/3/pack-build.json") for u in urls)
+    assert not any(PACK_RELEASE in u for u in urls), "the release-id folder is renamed to the version on upload"
+    report = json.loads([r for r in net.puts() if r.full_url.endswith("/Android/packs/halloween/3/pack-build.json")][0].data)
+    assert report["version"] == "3" and "baselineVersion" not in report
+
+
+def test_a_pack_with_a_bad_id_is_refused(tmp_path):
+    root = tmp_path / "ServerData"
+    make_pack(root)
+    path = root / PROJECT / PLATFORM / "packs" / "halloween" / PACK_RELEASE / "pack-build.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), pack="../x")))
+    with pytest.raises(ValueError, match="pack id"):
+        pc.load_report(path)
