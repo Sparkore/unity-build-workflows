@@ -10,6 +10,19 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Added
+
+- **Remote content data releases** (`remote-content: data`): the Addressables job builds the
+  game data alone, in its own catalog, for `content-platform`, with `content-release-id`
+  (`d-YYYYMMDD-HHMMSS-xxxxxx`, one for every platform of a release) and an optional
+  `content-data-version`, on the platform's player runner like a content update. Both are
+  checked before Unity starts and passed as `-contentReleaseId` / `-contentDataVersion`
+  (`CONTENT_RELEASE_ID` / `CONTENT_DATA_VERSION` on the native lanes).
+- `publish_content.py` publishes and registers `data/<release id>/data-build.json` next to
+  the assets builds (bundles first, report last). `--promote-channel` refuses a data release,
+  which is promoted in the hub (it checks the players' data schema per baseline).
+- `templates/consumer-13-data-release.yml`: one release id, one build per platform, publish.
+
 ## [7.2.2] — 2026-12-07
 
 ### Fixed

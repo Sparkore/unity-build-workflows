@@ -166,12 +166,15 @@ on:
 
       content-mode:
         description: |
-          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update. Set, the
+          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update | data. Set, the
           Addressables build runs for the real target platform (not StandaloneLinux64),
-          gets CONTENT_MODE / CONTENT_BASELINE / CONTENT_STATE, and the project's
-          ServerData/ is uploaded as the artifact remote-content-<platform>.
+          gets CONTENT_MODE / CONTENT_BASELINE / CONTENT_STATE / CONTENT_RELEASE_ID /
+          CONTENT_DATA_VERSION, and the project's ServerData/ is uploaded as the artifact
+          remote-content-<platform>.
           full = a new baseline built with the player (needs build-addressables);
-          update = a content update for content-baseline (platform=Addressables).
+          update = a content update for content-baseline (platform=Addressables);
+          data = a data release content-release-id (platform=Addressables): the blueprint
+                 data alone, in its own catalog (data/<release id>/data-build.json).
         required: false
         default: ''
         type: string
@@ -192,6 +195,18 @@ on:
 
       content-target-platform:
         description: "Remote content with platform=Addressables: the platform the content is for (Android | iOS | WebGL | Windows64 | Linux64)."
+        required: false
+        default: ''
+        type: string
+
+      content-release-id:
+        description: "Data release (content-mode data): its id, d-YYYYMMDD-HHMMSS-xxxxxx, the same for every platform of one release."
+        required: false
+        default: ''
+        type: string
+
+      content-data-version:
+        description: "Data release (content-mode data): the blueprint data version to build; empty = the project's active one."
         required: false
         default: ''
         type: string
@@ -562,6 +577,8 @@ jobs:
     env:
       CONTENT_MODE:         ${{ inputs.content-mode }}
       CONTENT_BASELINE:     ${{ inputs.content-baseline }}
+      CONTENT_RELEASE_ID:   ${{ inputs.content-release-id }}
+      CONTENT_DATA_VERSION: ${{ inputs.content-data-version }}
       CONTENT_BUILD_TARGET: ${{ inputs.content-mode != '' && (inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform) || '' }}
 
     outputs:
@@ -1070,8 +1087,8 @@ jobs:
             exit 1
           fi
           case "${CONTENT_MODE}" in
-            full|update) ;;
-            *) echo "::error::content-mode must be '', full or update (got '${CONTENT_MODE}')"; exit 1 ;;
+            full|update|data) ;;
+            *) echo "::error::content-mode must be '', full, update or data (got '${CONTENT_MODE}')"; exit 1 ;;
           esac
           if [[ -z "${CONTENT_BUILD_TARGET}" ]]; then
             echo "::error::Remote content with platform=Addressables needs content-target-platform."
@@ -1095,6 +1112,18 @@ jobs:
               --url "${STATE_URL}" --out "${PROJECT}/${STATE_REL}"
             echo "CONTENT_STATE=${STATE_REL}" >> "$GITHUB_ENV"
             PARAMS="${PARAMS} -contentBaseline ${CONTENT_BASELINE} -contentState ${STATE_REL}"
+          fi
+          if [[ "${CONTENT_MODE}" == "data" ]]; then
+            if [[ ! "${CONTENT_RELEASE_ID}" =~ ^d-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
+              echo "::error::A data release needs content-release-id like d-20261207-112954-436bba (got '${CONTENT_RELEASE_ID}')."
+              exit 1
+            fi
+            if [[ -n "${CONTENT_DATA_VERSION}" && ! "${CONTENT_DATA_VERSION}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+              echo "::error::content-data-version may hold letters, digits, '.', '_' and '-' only (got '${CONTENT_DATA_VERSION}')."
+              exit 1
+            fi
+            PARAMS="${PARAMS} -contentReleaseId ${CONTENT_RELEASE_ID}"
+            [[ -z "${CONTENT_DATA_VERSION}" ]] || PARAMS="${PARAMS} -contentDataVersion ${CONTENT_DATA_VERSION}"
           fi
           # Stale output of an earlier run on a self-hosted runner would be uploaded again.
           rm -rf "${PROJECT}/ServerData"

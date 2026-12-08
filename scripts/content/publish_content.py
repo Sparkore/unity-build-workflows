@@ -10,6 +10,13 @@ file to publish, with paths in the storage layout shared by game, CI and hub:
     {project}/{platform}/bundles/{bundle}                     immutable, hashed names
     {project}/{platform}/builds/{buildId}/...                 one build: catalog, report, state
     {project}/{platform}/channels/{channel}/{baseline}.json   the manifest a channel serves
+    {project}/{platform}/data/{releaseId}/...                 one data release: data catalog + data-build.json
+
+A data release (`remote-content: data`, report `data-build.json`, kind "data")
+is the blueprint data built apart from the assets, in its own catalog. It is
+uploaded and registered the same way; pointing a channel at it is done in the
+hub (content.data.promote), which rewrites the manifest of every baseline of
+the channel after checking the data schema, so --promote-channel refuses it.
 
 Storages come from a JSON list (the CONTENT_TARGETS repository variable):
 
@@ -53,6 +60,7 @@ import urllib.request
 from pathlib import Path
 
 REPORT_FILE = "content-build.json"
+DATA_REPORT_FILE = "data-build.json"
 MANIFEST_SCHEMA = 1
 
 IMMUTABLE = "public, max-age=31536000, immutable"
@@ -224,22 +232,40 @@ def make_storage(target, credentials, opener=None):
 
 # ── Publishing ───────────────────────────────────────────────────────────────
 
+def is_data(report):
+    return report.get("kind") == "data"
+
+
 def load_report(path):
     report = json.loads(Path(path).read_text(encoding="utf-8"))
-    for field in ("project", "platform", "buildId", "baseline", "files"):
+    required = ("project", "platform", "releaseId", "dataVersion", "files") if is_data(report) else ("project", "platform", "buildId", "baseline", "files")
+    for field in required:
         if not report.get(field):
             raise ValueError(f"{path}: '{field}' is missing")
     return report
 
 
 def ordered_files(report):
-    """Bundles first, then the build folder; the report itself is appended by the caller (last)."""
-    files = [f for f in report["files"] if not f["path"].endswith("/" + REPORT_FILE)]
+    """Bundles first, then the build or release folder; the report itself is appended by the caller (last)."""
+    own = DATA_REPORT_FILE if is_data(report) else REPORT_FILE
+    files = [f for f in report["files"] if not f["path"].endswith("/" + own)]
     return sorted(files, key=lambda f: (0 if "/bundles/" in f["path"] else 1, f["path"]))
 
 
 def report_key(report):
+    if is_data(report):
+        return f"{report['project']}/{report['platform']}/data/{report['releaseId']}/{DATA_REPORT_FILE}"
     return f"{report['project']}/{report['platform']}/builds/{report['buildId']}/{REPORT_FILE}"
+
+
+def report_id(report):
+    return report["releaseId"] if is_data(report) else report["buildId"]
+
+
+def describe(report):
+    if is_data(report):
+        return f"Data release {report['releaseId']} ({report['platform']}, data {report['dataVersion']}, schema {report.get('dataSchema', '?')})"
+    return f"Build {report['buildId']} ({report['platform']}, {report.get('mode', '?')}, baseline {report['baseline']})"
 
 
 def publish_to(storage, report, root, report_path, dry_run=False):
@@ -321,16 +347,21 @@ def run_publish(args, opener=None):
         targets = [t for t in targets if t["id"] in only]
     credentials = parse_json_env(args.credentials_env, {})
 
-    reports = sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) if not args.report else [Path(args.report)]
+    if args.report:
+        reports = [Path(args.report)]
+    else:
+        reports = sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) + sorted(Path(args.root).glob(f"*/*/data/*/{DATA_REPORT_FILE}"))
     if not reports:
-        error(f"No {REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
+        error(f"No {REPORT_FILE} or {DATA_REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
+        return 1
+    loaded = [(path, load_report(path)) for path in reports]
+    if args.promote_channel and any(is_data(r) for _, r in loaded):
+        error("A data release is promoted in the hub (Content > Channels > Promote data), not with --promote-channel.")
         return 1
 
     failed = False
-    for report_path in reports:
-        report = load_report(report_path)
-        log(f"Build {report['buildId']} ({report['platform']}, {report.get('mode', '?')}, baseline {report['baseline']}): "
-            f"{len(report['files'])} file(s), {report.get('totalBytes', 0) / 1048576:.1f} MB")
+    for report_path, report in loaded:
+        log(f"{describe(report)}: {len(report['files'])} file(s), {report.get('totalBytes', 0) / 1048576:.1f} MB")
         results = []
         published = []
         for target in targets:
@@ -342,7 +373,7 @@ def run_publish(args, opener=None):
                 published.append((target, storage))
             except Exception as exc:  # one storage failing must not stop the others
                 failed = True
-                error(f"Storage '{target['id']}' failed for build {report['buildId']}: {exc}")
+                error(f"Storage '{target['id']}' failed for {report_id(report)}: {exc}")
                 results.append({"id": target["id"], "ok": False, "error": str(exc)})
 
         # Promote only once every upload is done, and never send players to a
@@ -379,7 +410,7 @@ def run_publish(args, opener=None):
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as handle:
-                handle.write(f"### Remote content {report['buildId']} ({report['platform']})\n\n"
+                handle.write(f"### {'Data release' if is_data(report) else 'Remote content'} {report_id(report)} ({report['platform']})\n\n"
                              "| Storage | Result |\n|---|---|\n")
                 for r in results:
                     handle.write(f"| {r['id']} | {'ok, ' + str(r.get('uploaded')) + ' uploaded' if r['ok'] else 'FAILED: ' + r.get('error', '')} |\n")
