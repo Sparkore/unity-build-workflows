@@ -10,6 +10,8 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [7.3.0] — 2026-12-08
+
 ### Added
 
 - **Remote content data releases** (`remote-content: data`): the Addressables job builds the
