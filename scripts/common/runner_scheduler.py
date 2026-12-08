@@ -1607,7 +1607,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--inactive-jobs", default=env("RS_INACTIVE_JOBS", ""),
                         help="Jobs that will not run; recorded as legacy entries so expressions resolve.")
     parser.add_argument("--content-platform", default=env("RS_CONTENT_PLATFORM", ""),
-                        help="Remote content update: the player platform whose runner the Addressables job "
+                        help="Remote content (Assets or Data): the player platform whose runner the Addressables job "
                              "takes (written as runs-on-content).")
     parser.add_argument("--lane", default=env("RS_LANE", compat.LANE_PIPELINE), choices=compat.LANES)
     parser.add_argument("--legacy-labels-by-platform", default=env("RS_LEGACY_LABELS_BY_PLATFORM", ""))
@@ -1670,9 +1670,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             explicit_labels=parse_labels(args.explicit_labels))
         content_entry = None
         if content_platform:
-            # A content update must be built on the OS the player was built on: a checkout on
+            # Remote content must be built on the OS the player was built on: a checkout on
             # another OS has other line endings, so Unity hashes every text asset differently and
-            # the update re-ships all of them. Schedule the platform as its player job would be.
+            # every bundle differs from the ones the players embed. Schedule the platform as its
+            # player job would be.
             content_entry = selection["jobs"].get(content_platform) or build_selection(
                 jobs=[content_platform], inactive_jobs=[], lane=args.lane, legacy=legacy,
                 policy=policy, provider=provider, unity_version=args.unity_version,

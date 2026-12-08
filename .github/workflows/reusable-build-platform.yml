@@ -166,35 +166,26 @@ on:
 
       content-mode:
         description: |
-          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update | data | pack. Set, the
-          Addressables build runs for the real target platform (not StandaloneLinux64),
-          gets CONTENT_MODE / CONTENT_BASELINE / CONTENT_STATE / CONTENT_RELEASE_ID /
-          CONTENT_DATA_VERSION / CONTENT_PACK_ID, and the project's ServerData/ is uploaded as the artifact
-          remote-content-<platform>.
-          full = a new baseline built with the player (needs build-addressables);
-          update = a content update for content-baseline (platform=Addressables);
-          data = a data release content-release-id (platform=Addressables): the blueprint
-                 data alone, in its own catalog (data/<release id>/data-build.json);
-          pack = a content pack content-pack-id (platform=Addressables): its groups in their
-                 own catalog, not tied to a player build (packs/<id>/<release id>/pack-build.json).
+          Remote content (docs/REMOTE_CONTENT.md), with platform=Addressables: '' (off) | assets | data.
+          The Addressables build runs for content-target-platform (not StandaloneLinux64), gets
+          -contentMode / -contentReleaseId / -contentDataVersion (CONTENT_* on the native lanes), and
+          the project's ServerData/ is uploaded as the artifact remote-content-<platform> (-data for data).
+          assets = an Assets version: every remote Addressables group (assets/<release id>/assets-build.json);
+          data   = a data release: the blueprint data alone, in its own catalog (data/<release id>/data-build.json).
+          A player build embeds Assets with embed-assets instead.
         required: false
         default: ''
         type: string
 
-      content-baseline:
-        description: "Remote content update: build id of the full content build the players were built with."
-        required: false
-        default: ''
-        type: string
-
-      content-state-url:
+      embed-assets:
         description: |
-          Remote content update: public URL of that baseline's addressables_content_state.bin
-          (…/assets/<baseline version>/addressables_content_state.bin on a storage; resolve-baseline
-          prints it). Needs no secret.
+          Player builds: build the current Assets first (-contentMode assets -contentEmbed) and embed them
+          in the player (StreamingAssets), so the app runs without downloading them. ServerData/ is uploaded
+          as remote-content-<platform>, which publish-content.yml can publish as an Assets version.
+          Ignored for platform Addressables and LinuxServer.
         required: false
-        default: ''
-        type: string
+        default: false
+        type: boolean
 
       content-target-platform:
         description: "Remote content with platform=Addressables: the platform the content is for (Android | iOS | WebGL | Windows64 | Linux64)."
@@ -203,19 +194,15 @@ on:
         type: string
 
       content-release-id:
-        description: "Data release (content-mode data): its id, d-YYYYMMDD-HHMMSS-xxxxxx, the same for every platform of one release."
+        description: |
+          Remote content: the release id Unity builds into, one for every platform of a release:
+          a-YYYYMMDD-HHMMSS-xxxxxx (assets; empty = made here) or d-YYYYMMDD-HHMMSS-xxxxxx (data, required).
         required: false
         default: ''
         type: string
 
       content-data-version:
         description: "Data release (content-mode data): the blueprint data version to build; empty = the project's active one."
-        required: false
-        default: ''
-        type: string
-
-      content-pack-id:
-        description: "Content pack (content-mode pack): the pack id of the project's RemoteContentConfig (letters, digits, '_', '-'). content-release-id is then p-YYYYMMDD-HHMMSS-xxxxxx."
         required: false
         default: ''
         type: string
@@ -582,14 +569,14 @@ jobs:
 
     # Remote content (docs/REMOTE_CONTENT.md). The project's content builder reads
     # these from the environment; empty = an ordinary Addressables build.
-    # CONTENT_STATE is set by "Prepare remote content" for an update.
+    # A player row with embed-assets builds Assets for its own platform and embeds
+    # them (CONTENT_MODE=assets, CONTENT_EMBED=true). CONTENT_RELEASE_ID is set by
+    # "Prepare remote content" (content-release-id, or a new a-... id for Assets).
     env:
-      CONTENT_MODE:         ${{ inputs.content-mode }}
-      CONTENT_BASELINE:     ${{ inputs.content-baseline }}
-      CONTENT_RELEASE_ID:   ${{ inputs.content-release-id }}
+      CONTENT_MODE:         ${{ inputs.platform == 'Addressables' && inputs.content-mode || (inputs.embed-assets && inputs.platform != 'Addressables' && inputs.platform != 'LinuxServer') && 'assets' || '' }}
+      CONTENT_EMBED:        ${{ inputs.platform != 'Addressables' && inputs.platform != 'LinuxServer' && inputs.embed-assets && 'true' || '' }}
       CONTENT_DATA_VERSION: ${{ inputs.content-data-version }}
-      CONTENT_PACK_ID:      ${{ inputs.content-pack-id }}
-      CONTENT_BUILD_TARGET: ${{ inputs.content-mode != '' && (inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform) || '' }}
+      CONTENT_BUILD_TARGET: ${{ (inputs.platform == 'Addressables' && inputs.content-mode != '' && inputs.content-target-platform) || (inputs.platform != 'Addressables' && inputs.platform != 'LinuxServer' && inputs.embed-assets && inputs.platform) || '' }}
 
     outputs:
       result:                 ${{ steps.set-outputs.outputs.result }}
@@ -1077,17 +1064,18 @@ jobs:
 
       # ── Step 7-: Prepare remote content ──────────────────────────────────
       # Content builds are per platform: the target the Addressables build runs
-      # for is CONTENT_BUILD_TARGET, never the StandaloneLinux64 default. An
-      # update needs the baseline's content state, read from a public storage
-      # URL (no secret). Its path is relative to the project, which is the
-      # editor's working directory on every lane (docker included).
+      # for is CONTENT_BUILD_TARGET, never the StandaloneLinux64 default. The
+      # same -content* arguments reach Unity on every lane (game-ci
+      # customParameters here, run_unity_player.sh on the native ones).
       - name: Prepare remote content
         id: content-prep
-        if: ${{ inputs.content-mode != '' && steps.ios-guard.outputs.blocked != 'true' }}
+        if: ${{ (env.CONTENT_MODE != '' || inputs.content-mode != '') && steps.ios-guard.outputs.blocked != 'true' }}
         shell: bash
         env:
-          STATE_URL: ${{ inputs.content-state-url }}
-          PROJECT:   ${{ inputs.project-path }}
+          PROJECT:        ${{ inputs.project-path }}
+          PLATFORM:       ${{ inputs.platform }}
+          INPUT_MODE:     ${{ inputs.content-mode }}
+          RELEASE_ID:     ${{ inputs.content-release-id }}
         run: |
           set -Eeuo pipefail
           # ServerData/ is deleted below: never outside the workspace.
@@ -1096,9 +1084,13 @@ jobs:
             echo "::error::project-path must be a relative path inside the workspace (got '${PROJECT}')."
             exit 1
           fi
+          if [[ "${PLATFORM}" != "Addressables" && -n "${INPUT_MODE}" ]]; then
+            echo "::error::content-mode is for platform=Addressables (got '${INPUT_MODE}' on ${PLATFORM}); a player build embeds Assets with embed-assets."
+            exit 1
+          fi
           case "${CONTENT_MODE}" in
-            full|update|data|pack) ;;
-            *) echo "::error::content-mode must be '', full, update, data or pack (got '${CONTENT_MODE}')"; exit 1 ;;
+            assets|data) ;;
+            *) echo "::error::content-mode must be '', assets or data (got '${CONTENT_MODE}'): full, update and pack were removed in toolkit v9 (docs/REMOTE_CONTENT.md)."; exit 1 ;;
           esac
           if [[ -z "${CONTENT_BUILD_TARGET}" ]]; then
             echo "::error::Remote content with platform=Addressables needs content-target-platform."
@@ -1111,41 +1103,29 @@ jobs:
             *) echo "::error::No remote content for platform '${CONTENT_BUILD_TARGET}'."; exit 1 ;;
           esac
           echo "target=${TARGET}" >> "$GITHUB_OUTPUT"
-          PARAMS="-contentMode ${CONTENT_MODE}"
-          if [[ "${CONTENT_MODE}" == "update" ]]; then
-            if [[ -z "${CONTENT_BASELINE}" || -z "${STATE_URL}" ]]; then
-              echo "::error::A content update needs content-baseline and content-state-url."
+          if [[ "${CONTENT_MODE}" == "assets" && -z "${RELEASE_ID}" ]]; then
+            RELEASE_ID="a-$(date -u +%Y%m%d-%H%M%S)-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          fi
+          if [[ "${CONTENT_MODE}" == "assets" ]]; then
+            if [[ ! "${RELEASE_ID}" =~ ^a-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
+              echo "::error::An Assets build needs content-release-id like a-20261208-120000-abcdef (got '${RELEASE_ID}')."
               exit 1
             fi
-            STATE_REL="RemoteContentState/addressables_content_state.bin"
-            python3 .toolkit/scripts/content/publish_content.py fetch-state \
-              --url "${STATE_URL}" --out "${PROJECT}/${STATE_REL}"
-            echo "CONTENT_STATE=${STATE_REL}" >> "$GITHUB_ENV"
-            PARAMS="${PARAMS} -contentBaseline ${CONTENT_BASELINE} -contentState ${STATE_REL}"
-          fi
-          if [[ "${CONTENT_MODE}" == "data" ]]; then
-            if [[ ! "${CONTENT_RELEASE_ID}" =~ ^d-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
-              echo "::error::A data release needs content-release-id like d-20261207-112954-436bba (got '${CONTENT_RELEASE_ID}')."
+          else
+            if [[ ! "${RELEASE_ID}" =~ ^d-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
+              echo "::error::A data release needs content-release-id like d-20261208-120000-abcdef (got '${RELEASE_ID}')."
               exit 1
             fi
             if [[ -n "${CONTENT_DATA_VERSION}" && ! "${CONTENT_DATA_VERSION}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
               echo "::error::content-data-version may hold letters, digits, '.', '_' and '-' only (got '${CONTENT_DATA_VERSION}')."
               exit 1
             fi
-            PARAMS="${PARAMS} -contentReleaseId ${CONTENT_RELEASE_ID}"
-            [[ -z "${CONTENT_DATA_VERSION}" ]] || PARAMS="${PARAMS} -contentDataVersion ${CONTENT_DATA_VERSION}"
           fi
-          if [[ "${CONTENT_MODE}" == "pack" ]]; then
-            if [[ ! "${CONTENT_PACK_ID}" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
-              echo "::error::A content pack needs content-pack-id (letters, digits, '_' and '-'; got '${CONTENT_PACK_ID}')."
-              exit 1
-            fi
-            if [[ ! "${CONTENT_RELEASE_ID}" =~ ^p-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
-              echo "::error::A content pack needs content-release-id like p-20261207-112954-436bba (got '${CONTENT_RELEASE_ID}')."
-              exit 1
-            fi
-            PARAMS="${PARAMS} -contentPackId ${CONTENT_PACK_ID} -contentReleaseId ${CONTENT_RELEASE_ID}"
-          fi
+          # The native lanes read it from the environment (run_unity_player.sh).
+          echo "CONTENT_RELEASE_ID=${RELEASE_ID}" >> "$GITHUB_ENV"
+          PARAMS="-contentMode ${CONTENT_MODE} -contentReleaseId ${RELEASE_ID}"
+          [[ "${CONTENT_EMBED}" != "true" ]] || PARAMS="${PARAMS} -contentEmbed"
+          [[ "${CONTENT_MODE}" != "data" || -z "${CONTENT_DATA_VERSION}" ]] || PARAMS="${PARAMS} -contentDataVersion ${CONTENT_DATA_VERSION}"
           # Stale output of an earlier run on a self-hosted runner would be uploaded again.
           rm -rf "${PROJECT}/ServerData"
           echo "params=${PARAMS}" >> "$GITHUB_OUTPUT"
@@ -1155,7 +1135,7 @@ jobs:
       # Uses game-ci/unity-builder to spin up the Unity container and call the build method.
       - name: Build Addressables pre-step (docker)
         id: addressables-pre-docker
-        if: ${{ inputs.build-addressables == true && inputs.platform != 'Addressables' && inputs.build-engine == 'docker' && runner.os != 'Windows' && steps.ios-guard.outputs.blocked != 'true' }}
+        if: ${{ (inputs.build-addressables == true || env.CONTENT_EMBED == 'true') && inputs.platform != 'Addressables' && inputs.build-engine == 'docker' && runner.os != 'Windows' && steps.ios-guard.outputs.blocked != 'true' }}
         uses: game-ci/unity-builder@v5
         env:
           UNITY_LICENSE:  ${{ secrets.UNITY_LICENSE }}
@@ -1185,7 +1165,7 @@ jobs:
       # Best-effort; uses bash (Git Bash on Windows, native on macOS).
       - name: Build Addressables pre-step (self-hosted)
         id: addressables-pre-selfhosted
-        if: ${{ inputs.build-addressables == true && inputs.platform != 'Addressables' && inputs.build-engine == 'local' && steps.ios-guard.outputs.blocked != 'true' }}
+        if: ${{ (inputs.build-addressables == true || env.CONTENT_EMBED == 'true') && inputs.platform != 'Addressables' && inputs.build-engine == 'local' && steps.ios-guard.outputs.blocked != 'true' }}
         shell: bash
         env:
           # The editor Unity preflight resolved for this job (Step 4b).
@@ -1425,7 +1405,9 @@ jobs:
           Write-Host "Docker shm size: $shmSize"
 
           # Inside the container: activate Unity the way game-ci does for Unity
-          # Personal, then build with run_unity_player.sh, like every native
+          # Personal, build embedded Assets first when CONTENT_MODE is set (the
+          # same -content* arguments as every lane), then build with
+          # run_unity_player.sh, like every native
           # lane: scripts/build/docker_windows_container.sh, from the toolkit
           # checkout in the mounted workspace. Never echoes secret values.
 
@@ -1442,6 +1424,8 @@ jobs:
             -e UNITY_LICENSE -e UNITY_EMAIL -e UNITY_PASSWORD `
             -e "BUILD_METHOD=$buildMethod" `
             -e "PLATFORM=$platform" -e "ANDROID_EXPORT_TYPE=${{ inputs.android-export-type }}" `
+            -e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION -e CONTENT_BUILD_TARGET `
+            -e "ADDR_METHOD=${{ steps.build-package.outputs.addressables-method || 'AddressableBuilder.Build' }}" `
             -e ANDROID_KEYSTORE_PASS -e ANDROID_KEY_PASS -e BUILD_NUMBER -e APP_VERSION -e BUILD_PROFILE `
             -w /project `
             $image `
@@ -1740,14 +1724,15 @@ jobs:
           compression-level: 6
 
       # ── Step 11a-content: Upload remote content ───────────────────────────
-      # ServerData/ holds {project}/{platform}/bundles and builds/<id>/ with its
-      # content-build.json; publish-content.yml uploads it to the storages.
+      # ServerData/ holds {project}/{platform}/bundles and assets/<release id>/
+      # (assets-build.json) or data/<release id>/ (data-build.json);
+      # publish-content.yml uploads it to the storages under a version.
       - name: Upload remote content
-        if: ${{ inputs.content-mode != '' && steps.ios-guard.outputs.blocked != 'true' }}
+        if: ${{ env.CONTENT_MODE != '' && steps.ios-guard.outputs.blocked != 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          # A data release and a pack get their own name: one run may build a platform's assets update, data and packs.
-          name: remote-content-${{ inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform }}${{ inputs.content-mode == 'data' && '-data' || '' }}${{ inputs.content-mode == 'pack' && format('-pack-{0}', inputs.content-pack-id) || '' }}
+          # A data release gets its own name: one run may build a platform's Assets and its data.
+          name: remote-content-${{ env.CONTENT_BUILD_TARGET }}${{ env.CONTENT_MODE == 'data' && '-data' || '' }}
           path: ${{ inputs.project-path }}/ServerData/
           if-no-files-found: error
           retention-days: ${{ inputs.artifact-retention-days }}

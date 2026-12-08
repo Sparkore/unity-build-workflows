@@ -2,33 +2,30 @@
 # 12-content-release.yml — Content / Release
 #
 # One place to ship remote content to players already in the stores (no player
-# is built):
+# is built). Two lines, both versioned apart from the app:
 #   Data            the game data alone, in its own catalog, as data version
-#                   {blueprintVersion}.{n} (0.0.1.4): one number for every
-#                   platform, so one hub choice or Remote Config value names
-#                   the same data on Android and iOS.
-#   Assets          an Addressables content update for the players of an app
-#                   version, as assets version {appVersion}.{n} (0.0.1.3); its
-#                   baseline is that app version's last full build.
-#   Assets + Data   both, in one run.
-#   Pack            a content pack (pack: an id of RemoteContentConfig > Content
-#                   packs): event / seasonal assets in their own catalog, NOT tied
-#                   to any app build, as pack version {n} (one number for every
-#                   platform). Every app version the hub serves it to loads it.
-# Each platform builds on its own runner, then everything is uploaded once to
-# the storages (CONTENT_TARGETS) and registered with the hub. Versions are
-# never reused; `notes` is shown with them in the hub.
+#                   {blueprintVersion}.{n} (0.0.1.4).
+#   Assets          every remote Addressables group (events included), as
+#                   Assets version {assetSchema}.{n} (1.15). Every app whose
+#                   asset schema matches can load it; unchanged bundles are
+#                   never downloaded again (players have them embedded).
+#   Data + Assets   both, in one run.
+# One release gets one number on every platform, so one hub choice names the
+# same content on Android and iOS. Each platform builds on its own runner, then
+# everything is uploaded once to the storages (CONTENT_TARGETS) and registered
+# with the hub. Versions are never reused; `notes` is shown with them in the hub.
 #
-# A new baseline (full content) is built with its player: `remote-content: full`
-# in the build workflows; it is numbered like any assets version.
+# Publishing Assets fails when they lost a serialized type or field their asset
+# schema's latest version has: bump the asset schema in RemoteContentConfig (the
+# players of the old schema keep their Assets), or set allow-schema-break.
 #
 # Nothing is served from here: choose what each environment runs in the hub,
-# Content > Releases (it checks the players' data schema and keeps rollback).
-# Layout, storages and secrets: docs/REMOTE_CONTENT.md of the toolkit.
+# Content > Releases (it checks the players' data and asset schemas and keeps
+# rollback). Layout, storages and secrets: docs/REMOTE_CONTENT.md of the toolkit.
 # ────────────────────────────────────────────────────────────────────────────
 
 name: Content / Release
-run-name: "${{ inputs.content }} · ${{ inputs.platforms }}${{ startsWith(inputs.content, 'Assets') && format(' · app {0}', inputs.app-version) || '' }}${{ (inputs.content == 'Data' || inputs.content == 'Assets + Data') && format(' · data {0}', inputs.data-version || 'active') || '' }}${{ inputs.content == 'Pack' && format(' · pack {0}', inputs.pack) || '' }}${{ inputs.notes != '' && format(' · {0}', inputs.notes) || '' }}"
+run-name: "${{ inputs.content }} · ${{ inputs.platforms }}${{ startsWith(inputs.content, 'Data') && format(' · data {0}', inputs.data-version || 'active') || '' }}${{ inputs.notes != '' && format(' · {0}', inputs.notes) || '' }}"
 
 on:
   workflow_dispatch:
@@ -38,7 +35,7 @@ on:
         required: true
         default: 'Data'
         type: choice
-        options: ['Data', 'Assets', 'Assets + Data', 'Pack']
+        options: ['Data', 'Assets', 'Data + Assets']
 
       platforms:
         description: "GENERAL · Platforms"
@@ -47,20 +44,8 @@ on:
         type: choice
         options: ['Android + iOS', 'Android', 'iOS']
 
-      app-version:
-        description: "ASSETS · App version whose players get the assets update (0.0.1), or the assets version of a full build (0.0.1.1). Ignored for Data"
-        required: false
-        default: ''
-        type: string
-
       data-version:
         description: "DATA · Blueprint data version (empty = the active one in BlueprintConfig). Ignored for Assets"
-        required: false
-        default: ''
-        type: string
-
-      pack:
-        description: "PACK · Content pack id (RemoteContentConfig > Content packs), e.g. event-halloween. Pack only"
         required: false
         default: ''
         type: string
@@ -77,84 +62,65 @@ on:
         default: ''
         type: string
 
+      allow-schema-break:
+        description: "UPLOAD · Publish Assets that removed a serialized type or field of their asset schema (prefer bumping the asset schema)"
+        required: false
+        default: false
+        type: boolean
+
+      runner-type:
+        description: "ADVANCED · WHERE the builds run (auto = RUNNER_TYPE variable)"
+        required: false
+        default: 'auto'
+        type: choice
+        options: ['auto', 'self-hosted', 'github-hosted']
+
 permissions:
   contents: read
   actions: read
 
 jobs:
-  # What to build: one row per (part, platform), the data release id, and the baseline of each platform.
+  # What to build: one row per (part, platform), one assets release id and one data release id for every platform.
   plan:
     name: Plan
     runs-on: ubuntu-latest
     outputs:
       matrix:            ${{ steps.plan.outputs.matrix }}
-      release-id:        ${{ steps.plan.outputs.release-id }}
-      pack-release-id:   ${{ steps.plan.outputs.pack-release-id }}
-      baseline-versions: ${{ steps.plan.outputs.baseline-versions }}
+      assets-release-id: ${{ steps.plan.outputs.assets-release-id }}
+      data-release-id:   ${{ steps.plan.outputs.data-release-id }}
     steps:
-      - name: Checkout toolkit
-        if: ${{ startsWith(inputs.content, 'Assets') }}
-        uses: actions/checkout@v4
-        with:
-          repository: Sparkore/unity-build-workflows
-          ref: 'v8'
-          path: .toolkit
-          persist-credentials: false
-          sparse-checkout: scripts/content
-
       - id: plan
         env:
           CONTENT:      ${{ inputs.content }}
           PLATFORMS:    ${{ inputs.platforms }}
-          APP_VERSION:  ${{ inputs.app-version }}
           DATA_VERSION: ${{ inputs.data-version }}
-          PACK:         ${{ inputs.pack }}
-          BASE:         ${{ vars.CONTENT_PUBLIC_BASE_URL }}
-          PROJECT:      ${{ vars.CONTENT_PROJECT }}
         run: |
           set -Eeuo pipefail
           case "${PLATFORMS}" in 'Android + iOS') LIST="Android iOS" ;; *) LIST="${PLATFORMS}" ;; esac
           if [[ -n "${DATA_VERSION}" && ! "${DATA_VERSION}" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
             echo "::error::data-version may hold letters, digits, '.', '_' and '-' only."; exit 1
           fi
+          stamp() { echo "$1-$(date -u +%Y%m%d-%H%M%S)-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"; }
           ROWS='[]'
-          BASELINES='{}'
-          if [[ "${CONTENT}" == Assets* ]]; then
-            [[ -n "${BASE}" && -n "${PROJECT}" ]] || { echo "::error::Set the variables CONTENT_PUBLIC_BASE_URL and CONTENT_PROJECT."; exit 1; }
-            [[ -n "${APP_VERSION}" ]] || { echo "::error::An assets update needs app-version: the players' app version (0.0.1)."; exit 1; }
+          ASSETS_ID=''
+          DATA_ID=''
+          if [[ "${CONTENT}" == 'Data' || "${CONTENT}" == 'Data + Assets' ]]; then
+            DATA_ID="$(stamp d)"
             for P in ${LIST}; do
-              OUT="$(mktemp)"
-              python3 .toolkit/scripts/content/publish_content.py resolve-baseline --base-url "${BASE}" \
-                --project "${PROJECT}" --platform "${P}" --app-version "${APP_VERSION}" --github-output "${OUT}"
-              B="$(sed -n 's/^baseline=//p' "${OUT}")"; U="$(sed -n 's/^state-url=//p' "${OUT}")"
-              V="$(sed -n 's/^baseline-version=//p' "${OUT}")"
-              ROWS="$(jq -c --arg p "${P}" --arg b "${B}" --arg u "${U}" \
-                '. + [{name: "Assets \($p)", part: "update", platform: $p, baseline: $b, "state-url": $u}]' <<< "${ROWS}")"
-              BASELINES="$(jq -c --arg p "${P}" --arg v "${V}" '. + {($p): $v}' <<< "${BASELINES}")"
-              echo "- Assets ${P}: update of baseline \`${V}\`" >> "$GITHUB_STEP_SUMMARY"
+              ROWS="$(jq -c --arg p "${P}" '. + [{name: "Data \($p)", part: "data", platform: $p}]' <<< "${ROWS}")"
             done
+            echo "- Data: blueprint ${DATA_VERSION:-active} (release \`${DATA_ID}\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
-          ID=''
-          if [[ "${CONTENT}" == 'Data' || "${CONTENT}" == 'Assets + Data' ]]; then
-            ID="d-$(date -u +%Y%m%d-%H%M%S)-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          if [[ "${CONTENT}" == 'Assets' || "${CONTENT}" == 'Data + Assets' ]]; then
+            ASSETS_ID="$(stamp a)"
             for P in ${LIST}; do
-              ROWS="$(jq -c --arg p "${P}" '. + [{name: "Data \($p)", part: "data", platform: $p, baseline: "", "state-url": ""}]' <<< "${ROWS}")"
+              ROWS="$(jq -c --arg p "${P}" '. + [{name: "Assets \($p)", part: "assets", platform: $p}]' <<< "${ROWS}")"
             done
-            echo "- Data: blueprint ${DATA_VERSION:-active} (release \`${ID}\`)" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          PACK_ID=''
-          if [[ "${CONTENT}" == 'Pack' ]]; then
-            [[ "${PACK}" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::Pack needs pack: the id of a content pack (letters, digits, '_', '-')."; exit 1; }
-            PACK_ID="p-$(date -u +%Y%m%d-%H%M%S)-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-            for P in ${LIST}; do
-              ROWS="$(jq -c --arg p "${P}" --arg k "${PACK}" '. + [{name: "Pack \($k) \($p)", part: "pack", platform: $p, baseline: "", "state-url": ""}]' <<< "${ROWS}")"
-            done
-            echo "- Pack \`${PACK}\` (release \`${PACK_ID}\`)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Assets (release \`${ASSETS_ID}\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "matrix={\"include\":${ROWS}}" >> "$GITHUB_OUTPUT"
-          echo "pack-release-id=${PACK_ID}" >> "$GITHUB_OUTPUT"
-          echo "release-id=${ID}" >> "$GITHUB_OUTPUT"
-          echo "baseline-versions=${BASELINES}" >> "$GITHUB_OUTPUT"
+          echo "assets-release-id=${ASSETS_ID}" >> "$GITHUB_OUTPUT"
+          echo "data-release-id=${DATA_ID}" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.name }}
@@ -162,36 +128,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    uses: Sparkore/unity-build-workflows/.github/workflows/unity-pipeline.yml@v8
+    uses: Sparkore/unity-build-workflows/.github/workflows/unity-pipeline.yml@v9
     with:
       platform: 'None'
       build-addressables: true
       remote-content: ${{ matrix.part }}
       content-platform: ${{ matrix.platform }}
-      content-baseline: ${{ matrix.baseline }}
-      content-state-url: ${{ matrix.state-url }}
-      content-release-id: ${{ matrix.part == 'data' && needs.plan.outputs.release-id || matrix.part == 'pack' && needs.plan.outputs.pack-release-id || '' }}
-      content-pack-id: ${{ matrix.part == 'pack' && inputs.pack || '' }}
+      content-release-id: ${{ matrix.part == 'data' && needs.plan.outputs.data-release-id || needs.plan.outputs.assets-release-id }}
       content-data-version: ${{ matrix.part == 'data' && inputs.data-version || '' }}
+      runner-type: ${{ inputs.runner-type != 'auto' && inputs.runner-type || '' }}
     secrets:
       UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
       UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
       UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
       SUBMODULE_SSH_KEY: ${{ secrets.SUBMODULE_SSH_KEY }}
 
-  # Runs only when every build succeeded: a data release or pack must exist on every platform it names.
+  # Runs only when every build succeeded: a release must exist on every platform it names.
   publish:
     name: Publish
     needs: [plan, build]
-    uses: Sparkore/unity-build-workflows/.github/workflows/publish-content.yml@v8
+    uses: Sparkore/unity-build-workflows/.github/workflows/publish-content.yml@v9
     with:
       targets: ${{ vars.CONTENT_TARGETS }}
-      only: ${{ inputs.storages }}
+      storages: ${{ inputs.storages }}
       hub-url: ${{ vars.HUB_CONTENT_REGISTER_URL }}
-      baseline-versions: ${{ needs.plan.outputs.baseline-versions }}
       notes: ${{ inputs.notes }}
+      allow-schema-break: ${{ inputs.allow-schema-break }}
       # Same ref as `uses:` above: the workflow and the script it runs come from one release.
-      toolkit-ref: 'v8'
+      toolkit-ref: 'v9'
     secrets:
       CONTENT_STORAGE_CREDENTIALS: ${{ secrets.CONTENT_STORAGE_CREDENTIALS }}
       HUB_TOKEN: ${{ secrets.HUB_TOKEN }}

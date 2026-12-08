@@ -63,7 +63,7 @@ on:
       toolkit-ref:
         description: Toolkit ref the sync script comes from. Use the same ref as `uses:`.
         required: false
-        default: 'v8'
+        default: 'v9'
         type: string
     secrets:
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:

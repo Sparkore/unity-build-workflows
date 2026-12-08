@@ -1,35 +1,37 @@
 #!/usr/bin/env python3
 """
 publish_content.py
-Upload a remote-content build (Addressables bundles + catalog) to one or more
-storages under a readable version, and tell a hub about it.
+Upload remote content (Addressables bundles + catalog) to one or more storages
+under a readable version, and tell a hub about it.
 
-The Unity side writes, per build, a `content-build.json` report (a data
-release: `data-build.json`) listing every file to publish. The storage holds
-versions only; which version each environment serves is decided in the hub,
-which writes `live.json`:
+Two content lines, both versioned apart from the app. Unity writes, per build,
+a report listing every file to publish: `assets-build.json` (kind "assets":
+every remote Addressables group, events included) or `data-build.json` (kind
+"data": the game data alone). The storage holds versions only; which version
+each environment serves is decided in the hub, which writes `live.json`:
 
-    {project}/{platform}/bundles/{bundle}          immutable, content-hashed names shared by every version
-    {project}/{platform}/assets/{version}/...      one assets build: catalog, content-build.json, content state
-    {project}/{platform}/data/{version}/...        one data release: data catalog, data-build.json
-    {project}/{platform}/live.json                 written by the hub only: what each environment serves
+    {project}/{platform}/bundles/{bundle}               immutable, content-hashed names shared by every version
+    {project}/{platform}/assets/{version}/...           one Assets version: catalog, asset-types.json, assets-build.json
+    {project}/{platform}/data/{version}/...             one Data version: data catalog, data-build.json
+    {project}/{platform}/live.json                      written by the hub only: what each environment serves
 
-Versions are readable and never reused:
+Versions are readable and never reused, one number for every platform of a release:
 
-    assets  {appVersion}.{n}         0.0.1.3: the 3rd assets build for app 0.0.1 (the full build that makes
-                                     a baseline is numbered too; its content updates continue the count)
-    data    {blueprintVersion}.{n}   0.0.1.4: the 4th release of blueprint data 0.0.1, the same number on
-                                     every platform of one release
+    assets  {assetSchema}.{n}        1.15: the 15th Assets version of asset schema 1
+    data    {blueprintVersion}.{n}   0.0.1.4: the 4th release of blueprint data 0.0.1
 
 The number is allocated here, at publish time, as the first one free on every
 storage (each version's report is its marker; the hub never deletes a report,
-so there are no gaps). Unity builds into builds/{buildId}/ and data/{releaseId}/;
-the files are uploaded under the version folder and the uploaded report gains
-`version`, `baselineVersion`, `notes` and `commitSubject`. The build id and
-release id stay in the report for traceability.
+so there are no gaps). Unity builds into assets/{releaseId}/ and
+data/{releaseId}/; the files are uploaded under the version folder and the
+uploaded report gains `version`, `notes` and `commitSubject`. The release id
+stays in the report for traceability.
 
-`resolve-baseline` turns an app version (or an assets version) into the
-baseline of a content update by reading the reports from a public URL.
+Before an Assets version is uploaded, its asset-types.json (the serialized
+types and fields the assets use) is compared with the latest published one of
+the same asset schema, read from the storages' public URLs: a type or field
+that was removed fails the publish (bump the asset schema in
+RemoteContentConfig), unless --allow-schema-break.
 
 Storages come from a JSON list (the CONTENT_TARGETS repository variable):
 
@@ -51,9 +53,9 @@ environment and never printed or put on a command line. SigV4 is signed here
 with hmac/hashlib (no aws-cli on most self-hosted runners), like
 scripts/common/publish_build.py.
 
-Bundles whose name already exists on a storage are skipped (the name carries
-the content hash). The report itself is uploaded last, so a build whose
-report is present is complete on that storage.
+Bundles whose name already exists on a storage with the same size are skipped
+(the name carries the content hash). The report itself is uploaded last, so a
+version whose report is present is complete on that storage.
 
 Exit code: 0 when every storage got every file, 1 otherwise. One storage
 failing does not stop the others.
@@ -73,19 +75,21 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-REPORT_FILE = "content-build.json"
+ASSETS_REPORT_FILE = "assets-build.json"
 DATA_REPORT_FILE = "data-build.json"
-PACK_REPORT_FILE = "pack-build.json"
-PACK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-STATE_FILE = "addressables_content_state.bin"
+TYPES_FILE = "asset-types.json"
 ASSETS_DIR = "assets"
 DATA_DIR = "data"
-PACKS_DIR = "packs"
-# A version part: letters, digits, '.', '_' and '-' (an app version "0.0.1", a blueprint version "0.0.1").
+KIND_DIRS = {"assets": ASSETS_DIR, "data": DATA_DIR}
+REPORT_FILES = {"assets": ASSETS_REPORT_FILE, "data": DATA_REPORT_FILE}
+# Release ids Unity builds into: a-YYYYMMDD-HHMMSS-xxxxxx (assets), d-... (data).
+RELEASE_PATTERNS = {"assets": re.compile(r"^a-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$"),
+                    "data": re.compile(r"^d-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")}
+# A version part: letters, digits, '.', '_' and '-' (a blueprint version "0.0.1", an asset schema "1").
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-# An assets or data version: a version part, then ".{n}".
-NUMBERED_PATTERN = re.compile(r"^([A-Za-z0-9._-]{1,60})\.([0-9]{1,6})$")
 NOTES_MAX = 2000
+SCHEMA_BREAK_HINT = ("bump the asset schema in RemoteContentConfig (players of the old schema keep their Assets), "
+                     "or pass --allow-schema-break (publish-content.yml: allow-schema-break) when no player can load it")
 
 IMMUTABLE = "public, max-age=31536000, immutable"
 
@@ -253,41 +257,51 @@ def make_storage(target, credentials, opener=None):
     return KINDS[kind](target, credentials.get(target["id"], {}), opener)
 
 
-# ── Publishing ───────────────────────────────────────────────────────────────
-
-def kind_of(report):
-    """assets (a content build), data (a data release) or pack (a content pack)."""
-    kind = report.get("kind")
-    return kind if kind in ("data", "pack") else "assets"
-
-
-def is_data(report):
-    return kind_of(report) == "data"
-
-
-def is_pack(report):
-    return kind_of(report) == "pack"
-
+# ── Reports ──────────────────────────────────────────────────────────────────
 
 REQUIRED = {
-    "assets": ("project", "platform", "buildId", "baseline", "files"),
+    "assets": ("project", "platform", "releaseId", "files"),
     "data": ("project", "platform", "releaseId", "dataVersion", "files"),
-    "pack": ("project", "platform", "pack", "releaseId", "files"),
 }
+
+
+def kind_of(report):
+    """assets (an Assets build) or data (a Data release); anything else was removed in v9."""
+    kind = report.get("kind")
+    if kind in REQUIRED:
+        return kind
+    if kind == "pack":
+        raise ValueError("content packs were removed in toolkit v9: their groups are part of Assets "
+                         "(an event group downloads in the background)")
+    if kind is None and "baseline" in report:
+        raise ValueError("a v8 assets build (content-build.json with a baseline): toolkit v9 publishes Assets "
+                         "versions (assets-build.json, kind \"assets\"); rebuild with a v9 content builder")
+    raise ValueError(f"unknown report kind '{kind}' (assets, data)")
+
+
+def asset_schema(report):
+    """The report's assetSchema as an int >= 0."""
+    value = report.get("assetSchema")
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).isdigit():
+        raise ValueError(f"{report.get('platform')}: assetSchema must be a whole number, got {value!r}")
+    return int(value)
 
 
 def load_report(path):
     report = json.loads(Path(path).read_text(encoding="utf-8"))
-    for field in REQUIRED[kind_of(report)]:
+    try:
+        kind = kind_of(report)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}")
+    for field in REQUIRED[kind]:
         if not report.get(field):
             raise ValueError(f"{path}: '{field}' is missing")
-    if is_pack(report) and not PACK_ID_PATTERN.match(str(report["pack"])):
-        raise ValueError(f"{path}: pack id '{report['pack']}' may hold letters, digits, '_' and '-' only")
+    if not RELEASE_PATTERNS[kind].match(str(report["releaseId"])):
+        prefix = "a" if kind == "assets" else "d"
+        raise ValueError(f"{path}: releaseId '{report['releaseId']}' is not like {prefix}-20261208-120000-abcdef")
+    if kind == "assets":
+        asset_schema(report)
     return report
-
-
-def own_report_file(report):
-    return {"assets": REPORT_FILE, "data": DATA_REPORT_FILE, "pack": PACK_REPORT_FILE}[kind_of(report)]
 
 
 def platform_root(report):
@@ -295,52 +309,31 @@ def platform_root(report):
 
 
 def build_folder(report):
-    """Where Unity wrote the build: builds/{buildId}/, data/{releaseId}/ or packs/{pack}/{releaseId}/."""
-    if is_data(report):
-        return f"{platform_root(report)}/data/{report['releaseId']}/"
-    if is_pack(report):
-        return f"{platform_root(report)}/{PACKS_DIR}/{report['pack']}/{report['releaseId']}/"
-    return f"{platform_root(report)}/builds/{report['buildId']}/"
+    """Where Unity wrote the build: assets/{releaseId}/ or data/{releaseId}/."""
+    return f"{platform_root(report)}/{KIND_DIRS[kind_of(report)]}/{report['releaseId']}/"
 
 
 def version_folder(report, version):
-    """assets/{version}/, data/{version}/ or packs/{pack}/{version}/."""
-    root = platform_root(report)
-    if is_pack(report):
-        return f"{root}/{PACKS_DIR}/{report['pack']}/{version}/"
-    return f"{root}/{DATA_DIR if is_data(report) else ASSETS_DIR}/{version}/"
+    """assets/{version}/ or data/{version}/."""
+    return f"{platform_root(report)}/{KIND_DIRS[kind_of(report)]}/{version}/"
 
 
 def version_key(report, version):
     """The storage key of a version's report: its marker (present = the version exists and is complete)."""
-    return version_folder(report, version) + own_report_file(report)
+    return version_folder(report, version) + REPORT_FILES[kind_of(report)]
 
 
-def version_name(stem, number):
-    """{stem}.{n} (assets, data) or {n} alone (a content pack: its id is in the folder)."""
-    return f"{stem}.{number}" if stem else str(number)
-
-
-def stem_of(report, baseline_versions):
-    """The part before ".{n}": the blueprint version (data), the app version (full build) or the baseline's app version
-    (update); "" for a content pack (numbered {n} in its own folder)."""
-    if is_pack(report):
-        return ""
-    if is_data(report):
-        stem = str(report.get("dataVersion") or "")
-    elif report.get("mode") == "update":
-        baseline_version = baseline_versions.get(report["platform"], "")
-        match = NUMBERED_PATTERN.match(baseline_version)
-        if not match:
-            raise ValueError(f"{report['platform']}: a content update needs the baseline's version (--baseline-versions "
-                             f"'{{\"{report['platform']}\": \"0.0.1.1\"}}'), got '{baseline_version}'")
-        stem = match.group(1)
-    else:
-        stem = str(report.get("appVersion") or "")
+def stem_of(report):
+    """The part before ".{n}": the asset schema (assets) or the blueprint version (data)."""
+    if kind_of(report) == "assets":
+        return str(asset_schema(report))
+    stem = str(report.get("dataVersion") or "")
     if not VERSION_PATTERN.match(stem):
-        raise ValueError(f"{report['platform']}: no usable version stem (app or data version) in the report, got '{stem}'")
+        raise ValueError(f"{report['platform']}: dataVersion may hold letters, digits, '.', '_' and '-' only, got '{stem}'")
     return stem
 
+
+# ── Versions ─────────────────────────────────────────────────────────────────
 
 def first_free(exists):
     """The first n >= 1 with exists(n) False, for numbers used without gaps (doubling, then a binary search)."""
@@ -360,22 +353,20 @@ def first_free(exists):
 
 
 def allocate(storages, reports, stem):
-    """The next free number for these reports (one platform, or every platform of a data release) on every storage."""
+    """The next free number for these reports (every platform of one release) on every storage."""
     number = 1
     for storage in storages:
         for report in reports:
-            number = max(number, first_free(lambda n: storage.exists(version_key(report, version_name(stem, n)))))
+            number = max(number, first_free(lambda n: storage.exists(version_key(report, f"{stem}.{n}"))))
     return number
 
 
-def versioned(report, version, baseline_version, notes, commit_subject):
+def versioned(report, version, notes, commit_subject):
     """The report as uploaded: files moved under the version folder, plus the version fields."""
     source = build_folder(report)
     target = version_folder(report, version)
     out = dict(report)
     out["version"] = version
-    if kind_of(report) == "assets":
-        out["baselineVersion"] = version if report.get("mode") != "update" else baseline_version
     if notes:
         out["notes"] = notes[:NOTES_MAX]
     if commit_subject:
@@ -385,12 +376,118 @@ def versioned(report, version, baseline_version, notes, commit_subject):
     return out
 
 
-def publish_to(storage, report, uploaded_report, root, dry_run=False):
-    """Uploads one version to one storage. Returns (uploaded, skipped)."""
+# ── Asset schema check ───────────────────────────────────────────────────────
+
+def read_public_json(url, opener=None):
+    """A JSON file from a public storage URL, or None when it does not exist (404)."""
+    try:
+        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
+def public_url(base, key):
+    """A storage's public URL of a key: a base URL, or a template with {path} (Unity CCD's entry_by_path)."""
+    if "{path}" in base:
+        return base.replace("{path}", urllib.parse.quote(key, safe="/"))
+    return f"{base.rstrip('/')}/{urllib.parse.quote(key, safe='/')}"
+
+
+def local_types(report, root):
+    """The asset-types.json Unity wrote next to the report, or None."""
+    path = Path(root) / build_folder(report) / TYPES_FILE
+    if not path.is_file():
+        return None
+    types = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(types, dict) or not isinstance(types.get("types"), list):
+        raise ValueError(f"{path}: not an asset-types.json ({{\"types\": [{{\"type\", \"fields\"}}]}})")
+    if "assetSchema" in types and str(types["assetSchema"]) != str(asset_schema(report)):
+        raise ValueError(f"{path}: assetSchema {types['assetSchema']} differs from the report's {asset_schema(report)}")
+    return types
+
+
+def type_map(types):
+    return {str(t.get("type")): set(t.get("fields") or []) for t in types.get("types", []) if isinstance(t, dict)}
+
+
+def schema_breaks(previous, current):
+    """What `current` lost against `previous`: removed types, and removed fields of the types both have."""
+    old, new = type_map(previous), type_map(current)
+    breaks = [f"type {name} removed" for name in sorted(set(old) - set(new))]
+    for name in sorted(set(old) & set(new)):
+        lost = sorted(old[name] - new[name])
+        if lost:
+            breaks.append(f"{name}: field(s) {', '.join(lost)} removed")
+    return breaks
+
+
+def latest_published_types(report, stem, number, targets, opener=None):
+    """(version, asset-types.json) of the latest version of this platform and schema below `number`, read from the
+    storages' public URLs in priority order; (None, None) when there is none. Raises when one could not be read."""
+    readable = sorted((t for t in targets if t.get("public_base_url")), key=lambda t: t.get("priority", 0))
+    if not readable:
+        raise RuntimeError("no storage has a public_base_url to read the previous asset-types.json from")
+    for n in range(number - 1, 0, -1):
+        version = f"{stem}.{n}"
+        key = version_folder(report, version) + TYPES_FILE
+        failures = []
+        for target in readable:
+            try:
+                types = read_public_json(public_url(target["public_base_url"], key), opener)
+            except Exception as exc:
+                failures.append(f"{target['id']}: {exc}")
+                continue
+            if types is not None:
+                return version, types
+        if failures:
+            raise RuntimeError(f"could not read {key} ({'; '.join(failures)})")
+    return None, None
+
+
+def check_asset_schema(report, root, stem, number, targets, allow_break, opener=None):
+    """True when this Assets build may be published as {stem}.{number} (see the module doc)."""
+    platform = report["platform"]
+    try:
+        current = local_types(report, root)
+        if current is None:
+            raise RuntimeError(f"{build_folder(report)}{TYPES_FILE} is missing: the content builder writes it next to "
+                               f"{ASSETS_REPORT_FILE}")
+        previous_version, previous = latest_published_types(report, stem, number, targets, opener)
+    except Exception as exc:
+        if allow_break:
+            warn(f"{platform}: asset schema not checked ({exc}); --allow-schema-break is set.")
+            return True
+        error(f"{platform}: the asset schema cannot be checked: {exc}")
+        return False
+    if previous is None:
+        log(f"{platform}: no earlier Assets version of asset schema {stem}: nothing to compare.")
+        return True
+    breaks = schema_breaks(previous, current)
+    if not breaks:
+        log(f"{platform}: asset types are compatible with Assets {previous_version}.")
+        return True
+    listed = "; ".join(breaks[:20]) + (f"; and {len(breaks) - 20} more" if len(breaks) > 20 else "")
+    if allow_break:
+        warn(f"{platform}: Assets {stem}.{number} breaks asset schema {stem} against {previous_version} ({listed}); "
+             "published anyway (--allow-schema-break).")
+        return True
+    error(f"{platform}: these Assets break asset schema {stem} against Assets {previous_version}: {listed}. "
+          f"Players of schema {stem} would fail to load them: {SCHEMA_BREAK_HINT}.")
+    return False
+
+
+# ── Publishing ───────────────────────────────────────────────────────────────
+
+def publish_to(storage, report, uploaded_report, uploaded_types, root, dry_run=False):
+    """Uploads one version to one storage: bundles, the other files, asset-types.json, the report last.
+    Returns (uploaded, skipped)."""
     uploaded = skipped = 0
     moved = {f["path"]: g["path"] for f, g in zip(report["files"], uploaded_report["files"])}
-    own = own_report_file(report)
-    items = [f for f in report["files"] if not f["path"].endswith("/" + own)]
+    own = (REPORT_FILES[kind_of(report)], TYPES_FILE)
+    items = [f for f in report["files"] if not f["path"].endswith(tuple("/" + name for name in own))]
     items.sort(key=lambda f: (0 if "/bundles/" in f["path"] else 1, f["path"]))
     for item in items:
         local = Path(root) / item["path"]
@@ -403,6 +500,11 @@ def publish_to(storage, report, uploaded_report, root, dry_run=False):
         if not dry_run:
             storage.put(key, local.read_bytes(), content_type(key), cache_control(key))
         uploaded += 1
+    folder = version_folder(report, uploaded_report["version"])
+    if uploaded_types is not None:
+        if not dry_run:
+            storage.put(folder + TYPES_FILE, json.dumps(uploaded_types, indent=2).encode(), "application/json", IMMUTABLE)
+        uploaded += 1
     if not dry_run:
         storage.put(version_key(report, uploaded_report["version"]), json.dumps(uploaded_report, indent=2).encode(),
                     "application/json", IMMUTABLE)
@@ -411,19 +513,12 @@ def publish_to(storage, report, uploaded_report, root, dry_run=False):
 
 
 def describe(report):
-    if is_pack(report):
-        return f"Pack {report['pack']} {report['version']} ({report['platform']}, pack schema {report.get('packSchema', '?')}, release {report['releaseId']})"
-    if is_data(report):
-        return f"Data {report['version']} ({report['platform']}, blueprint {report['dataVersion']}, schema {report.get('dataSchema', '?')}, release {report['releaseId']})"
-    base = "" if report.get("mode") != "update" else f", for baseline {report.get('baselineVersion')}"
-    return f"Assets {report['version']} ({report['platform']}, {report.get('mode', '?')}{base}, build {report['buildId']})"
-
-
-def public_url(base, key):
-    """A storage's public URL of a key: a base URL, or a template with {path} (Unity CCD's entry_by_path)."""
-    if "{path}" in base:
-        return base.replace("{path}", urllib.parse.quote(key, safe="/"))
-    return f"{base.rstrip('/')}/{urllib.parse.quote(key, safe='/')}"
+    if kind_of(report) == "data":
+        return (f"Data {report['version']} ({report['platform']}, blueprint {report['dataVersion']}, "
+                f"schema {report.get('dataSchema', '?')}, release {report['releaseId']})")
+    embedded = ", embedded in the app" if report.get("embedded") else ""
+    return (f"Assets {report['version']} ({report['platform']}, asset schema {asset_schema(report)}, "
+            f"release {report['releaseId']}{embedded})")
 
 
 def register_with_hub(url, token, report, results, opener=None):
@@ -445,6 +540,16 @@ def parse_json_env(name, default):
         raise ValueError(f"{name} is not valid JSON ({exc.msg})")
 
 
+def find_reports(root):
+    root = Path(root)
+    old = sorted(root.glob("*/*/builds/*/content-build.json")) + sorted(root.glob("*/*/packs/*/*/pack-build.json"))
+    if old:
+        raise ValueError(f"{old[0]}: v8 content (assets updates and content packs) was removed in toolkit v9; "
+                         "rebuild it as Assets (assets-build.json) with a v9 content builder")
+    return (sorted(root.glob(f"*/*/{ASSETS_DIR}/*/{ASSETS_REPORT_FILE}"))
+            + sorted(root.glob(f"*/*/{DATA_DIR}/*/{DATA_REPORT_FILE}")))
+
+
 def run_publish(args, opener=None):
     targets = json.loads(args.targets) if args.targets else parse_json_env("CONTENT_TARGETS", [])
     if not targets:
@@ -453,6 +558,7 @@ def run_publish(args, opener=None):
     for target in targets:
         if not isinstance(target, dict) or not target.get("id"):
             raise ValueError("every CONTENT_TARGETS entry needs an 'id'")
+    all_targets = list(targets)
     only = {s.strip() for s in (args.only or "").split(",") if s.strip()}
     if only:
         unknown = sorted(only - {t["id"] for t in targets})
@@ -461,28 +567,17 @@ def run_publish(args, opener=None):
             return 1
         targets = [t for t in targets if t["id"] in only]
     credentials = parse_json_env(args.credentials_env, {})
-    baseline_versions = json.loads(args.baseline_versions) if args.baseline_versions else {}
-    if not isinstance(baseline_versions, dict):
-        raise ValueError("--baseline-versions must be a JSON object {platform: version}")
 
-    if args.report:
-        reports = [Path(args.report)]
-    else:
-        reports = (sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) + sorted(Path(args.root).glob(f"*/*/data/*/{DATA_REPORT_FILE}"))
-                   + sorted(Path(args.root).glob(f"*/*/{PACKS_DIR}/*/*/{PACK_REPORT_FILE}")))
+    reports = [Path(args.report)] if args.report else find_reports(args.root)
     if not reports:
-        error(f"No {REPORT_FILE}, {DATA_REPORT_FILE} or {PACK_REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
+        error(f"No {ASSETS_REPORT_FILE} or {DATA_REPORT_FILE} under {args.root}: was remote content built?")
         return 1
     loaded = [(path, load_report(path)) for path in reports]
     storages = [(target, make_storage(target, credentials, opener)) for target in targets]
 
-    # Versions: one number per (platform, stem) for assets; one for every platform of a data release or of a content
-    # pack (per pack). A storage that
-    # cannot be read here is left out of this publish (and reported failed): the others still get the version.
+    # Versions: one number for every platform of a release, per (kind, asset schema | blueprint version). A storage
+    # that cannot be read here is left out of this publish (and reported failed): the others still get the version.
     unreachable = {}
-
-    def reachable():
-        return [storage for target, storage in storages if target["id"] not in unreachable]
 
     def number_for(group, stem):
         number = 1
@@ -496,21 +591,35 @@ def run_publish(args, opener=None):
                 error(f"Storage '{target['id']}' could not be read to number the version: {exc}")
         return number
 
+    groups = {}
+    for _, report in loaded:
+        groups.setdefault((kind_of(report), stem_of(report)), []).append(report)
     versions = {}
-    for report in (r for _, r in loaded if kind_of(r) == "assets"):
-        stem = stem_of(report, baseline_versions)
-        versions[id(report)] = version_name(stem, number_for([report], stem))
-    shared = {}   # one number for every platform: data by blueprint version, packs by pack id
-    for report in (r for _, r in loaded if kind_of(r) != "assets"):
-        key = (kind_of(report), report.get("pack") or stem_of(report, baseline_versions))
-        shared.setdefault(key, []).append(report)
-    for (kind, name), group in sorted(shared.items()):
-        stem = "" if kind == "pack" else name
+    numbers = {}
+    for (kind, stem), group in sorted(groups.items()):
         number = number_for(group, stem)
         for report in group:
-            versions[id(report)] = version_name(stem, number)
-    if not reachable():
+            versions[id(report)] = f"{stem}.{number}"
+            numbers[id(report)] = number
+    if all(t["id"] in unreachable for t, _ in storages):
         error("No storage could be read: nothing was published.")
+        return 1
+
+    # The asset schema, for every platform, before anything is uploaded: a break publishes nothing.
+    types = {}
+    compatible = True
+    for _, report in loaded:
+        if kind_of(report) != "assets":
+            continue
+        stem = stem_of(report)
+        if not check_asset_schema(report, args.root, stem, numbers[id(report)], all_targets, args.allow_schema_break, opener):
+            compatible = False
+            continue
+        current = local_types(report, args.root) if (Path(args.root) / build_folder(report) / TYPES_FILE).is_file() else None
+        if current is not None:
+            types[id(report)] = dict(current, assetSchema=asset_schema(report), version=versions[id(report)])
+    if not compatible:
+        error("Nothing was published: " + SCHEMA_BREAK_HINT + ".")
         return 1
 
     notes = (args.notes or "").strip()
@@ -518,9 +627,8 @@ def run_publish(args, opener=None):
     failed = False
     outputs = {}
     for report_path, report in loaded:
-        uploaded_report = versioned(report, versions[id(report)], baseline_versions.get(report["platform"], ""), notes, commit_subject)
-        kind = kind_of(report) if not is_pack(report) else f"pack-{report['pack']}"
-        outputs[f"{kind}-{report['platform']}"] = uploaded_report["version"]
+        uploaded_report = versioned(report, versions[id(report)], notes, commit_subject)
+        outputs[f"{kind_of(report)}-{report['platform']}"] = uploaded_report["version"]
         log(f"{describe(uploaded_report)}: {len(report['files'])} file(s), {report.get('totalBytes', 0) / 1048576:.1f} MB")
         results = [{"id": t["id"], "ok": False, "error": unreachable[t["id"]]} for t, _ in storages if t["id"] in unreachable]
         failed = failed or bool(unreachable)
@@ -528,7 +636,7 @@ def run_publish(args, opener=None):
             if target["id"] in unreachable:
                 continue
             try:
-                uploaded, skipped = publish_to(storage, report, uploaded_report, args.root, args.dry_run)
+                uploaded, skipped = publish_to(storage, report, uploaded_report, types.get(id(report)), args.root, args.dry_run)
                 log(f"  {target['id']}: {uploaded} uploaded, {skipped} already there")
                 results.append({"id": target["id"], "ok": True, "uploaded": uploaded, "skipped": skipped})
             except Exception as exc:  # one storage failing must not stop the others
@@ -551,12 +659,12 @@ def run_publish(args, opener=None):
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as handle:
-                title = f"Pack {report['pack']}" if is_pack(report) else "Data" if is_data(report) else "Assets"
+                title = "Data" if kind_of(report) == "data" else "Assets"
                 handle.write(f"### {title} {uploaded_report['version']} ({report['platform']})\n\n"
                              f"{notes or commit_subject}\n\n| Storage | Result |\n|---|---|\n")
                 for r in results:
                     handle.write(f"| {r['id']} | {'ok, ' + str(r.get('uploaded')) + ' uploaded' if r['ok'] else 'FAILED: ' + r.get('error', '')} |\n")
-                handle.write("\nServe it from Sparkore Hub > Content > Releases.\n\n")
+                handle.write("\nServe it from the hub: Content > Releases.\n\n")
 
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
@@ -564,114 +672,28 @@ def run_publish(args, opener=None):
     return 1 if failed else 0
 
 
-def run_fetch_state(args, opener=None):
-    """Downloads a baseline's addressables_content_state.bin from a public storage URL (needs no secret)."""
-    url = args.url
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=120) as response:
-            out.write_bytes(response.read())
-    except Exception as exc:
-        error(f"Could not download the content state from {url}: {exc}")
-        return 1
-    log(f"Content state -> {out} ({out.stat().st_size} bytes)")
-    return 0
-
-
-def read_public_json(url, opener=None):
-    """A JSON file from a public storage URL, or None when it does not exist (404)."""
-    try:
-        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=60) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        raise
-
-
-def run_resolve_baseline(args, opener=None):
-    """Turns an app version, or an assets version of a full build, into the baseline of a content update."""
-    wanted = (args.app_version or "").strip()
-    report_url = lambda version: public_url(args.base_url, version_folder({"project": args.project, "platform": args.platform}, version) + REPORT_FILE)
-    if not VERSION_PATTERN.match(wanted):
-        error(f"'{wanted}' is not an app version (like 0.0.1) or an assets version (like 0.0.1.1).")
-        return 1
-    seen = {}
-
-    def report_of(version):
-        if version not in seen:
-            seen[version] = read_public_json(report_url(version), opener)
-        return seen[version]
-
-    try:
-        # An app version first: its last full build. "0.0.1" is read as app 0.0.1, never as assets 0.0.1 of app 0.0.
-        last = first_free(lambda n: report_of(f"{wanted}.{n}") is not None) - 1
-        report = next((report_of(f"{wanted}.{n}") for n in range(last, 0, -1) if report_of(f"{wanted}.{n}").get("mode") == "full"), None)
-        if report is None and NUMBERED_PATTERN.match(wanted) and report_of(wanted) is not None:
-            report = report_of(wanted)
-            if report.get("mode") != "full":
-                error(f"Assets {wanted} on {args.platform} is a content update, not a baseline: name its app version or its full build.")
-                return 1
-    except Exception as exc:
-        error(f"Could not read the assets versions of {args.platform}: {exc}")
-        return 1
-    if report is None:
-        error(f"No baseline for {wanted} on {args.platform}: a baseline is published with its player "
-              "(Build / Development or Release with remote content).")
-        return 1
-    version = str(report.get("version") or "")
-    baseline = str(report.get("buildId") or "")
-    if not NUMBERED_PATTERN.match(version) or not baseline:
-        error(f"The report of {wanted} on {args.platform} has no version or build id.")
-        return 1
-    state = public_url(args.base_url, version_folder({"project": args.project, "platform": args.platform}, version) + STATE_FILE)
-    log(f"{args.platform}: baseline {version} (build {baseline})")
-    lines = f"baseline={baseline}\nbaseline-version={version}\nstate-url={state}\n"
-    if args.github_output:
-        with open(args.github_output, "a", encoding="utf-8") as handle:
-            handle.write(lines)
-    else:
-        sys.stdout.write(lines)
-    return 0
-
-
 def main(argv=None, opener=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    publish = sub.add_parser("publish", help="upload content builds to the storages")
+    publish = sub.add_parser("publish", help="upload Assets and Data versions to the storages")
     publish.add_argument("--root", required=True, help="the ServerData folder (holds {project}/{platform}/...)")
-    publish.add_argument("--report", help="one content-build.json (default: every report under --root)")
+    publish.add_argument("--report", help=f"one {ASSETS_REPORT_FILE} or {DATA_REPORT_FILE} (default: every report under --root)")
     publish.add_argument("--targets", help="storage list JSON (default: CONTENT_TARGETS)")
     publish.add_argument("--only", help="comma-separated storage ids to publish to")
     publish.add_argument("--credentials-env", default="CONTENT_STORAGE_CREDENTIALS")
-    publish.add_argument("--baseline-versions", default="", help='content updates: JSON {platform: baseline assets version}, e.g. {"Android": "0.0.1.1"}')
     publish.add_argument("--notes", default="", help="release notes stored in each uploaded report")
     publish.add_argument("--commit-subject", default="", help="subject of the built commit, stored in each uploaded report")
+    publish.add_argument("--allow-schema-break", action="store_true",
+                         help="publish Assets that removed a type or field of their asset schema (warns instead of failing)")
     publish.add_argument("--github-output", default="", help="append versions={kind-platform: version} here")
-    publish.add_argument("--hub-url", default="", help="hub endpoint that registers builds (default: HUB_CONTENT_REGISTER_URL)")
+    publish.add_argument("--hub-url", default="", help="hub endpoint that registers versions (default: HUB_CONTENT_REGISTER_URL)")
     publish.add_argument("--hub-token-env", default="HUB_TOKEN")
     publish.add_argument("--dry-run", action="store_true")
 
-    fetch = sub.add_parser("fetch-state", help="download a baseline's content state file")
-    fetch.add_argument("--url", required=True)
-    fetch.add_argument("--out", required=True)
-
-    resolve = sub.add_parser("resolve-baseline", help="find the baseline of an app version (its last full build)")
-    resolve.add_argument("--base-url", required=True, help="public base URL of the primary storage, or a {path} template")
-    resolve.add_argument("--project", required=True)
-    resolve.add_argument("--platform", required=True)
-    resolve.add_argument("--app-version", required=True, help="an app version (its last full build) or the assets version of a full build")
-    resolve.add_argument("--github-output", default="", help="append baseline=, baseline-version= and state-url= here (default: stdout)")
-
     args = parser.parse_args(argv)
     try:
-        if args.command == "publish":
-            return run_publish(args, opener)
-        if args.command == "resolve-baseline":
-            return run_resolve_baseline(args, opener)
-        return run_fetch_state(args, opener)
+        return run_publish(args, opener)
     except ValueError as exc:
         error(str(exc))
         return 1

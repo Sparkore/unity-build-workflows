@@ -56,7 +56,7 @@ permissions:
 jobs:
   sync:
     name: Sync
-    uses: Sparkore/unity-build-workflows/.github/workflows/sync-iap-products.yml@v8
+    uses: Sparkore/unity-build-workflows/.github/workflows/sync-iap-products.yml@v9
     secrets:
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
       APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -65,7 +65,7 @@ jobs:
     with:
       # Same ref as `uses:` above — the workflow and the script it runs
       # have to come from the same version.
-      toolkit-ref: 'v8'
+      toolkit-ref: 'v9'
       csv-path: 'Assets/Resources/BlueprintData/{version}/IapProduct.csv'
       version-file: 'Assets/Resources/GameConfigs/BlueprintConfig.asset'
       mode: ${{ inputs.mode }}

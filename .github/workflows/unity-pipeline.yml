@@ -103,53 +103,42 @@ on:
 
       remote-content:
         description: |
-          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update | data | pack.
-          full   — every platform build first builds its Addressables content for its own
-                   target (a new baseline) and uploads ServerData/ as remote-content-<platform>.
-                   Leave build-addressables off: the platform jobs do it.
-          update — a content update for content-baseline, built by the Addressables job
-                   (set build-addressables: true, platform None, content-platform).
+          Remote content (docs/REMOTE_CONTENT.md) built by the Addressables job (build-addressables: true,
+          platform None, content-platform): '' (off) | assets | data.
+          assets — an Assets version: every remote Addressables group, with the id content-release-id
+                   (a-YYYYMMDD-HHMMSS-xxxxxx; empty = made by the job).
           data   — a data release (the blueprint data alone, in its own catalog) with the id
-                   content-release-id, built by the Addressables job like update.
-          pack   — a content pack (content-pack-id: its groups in their own catalog, not tied to
-                   a player build) with the id content-release-id, built like data.
-          Publishing to the storages is publish-content.yml, called after this workflow.
+                   content-release-id (d-YYYYMMDD-HHMMSS-xxxxxx).
+          A player build embeds Assets with embed-assets. Publishing to the storages is
+          publish-content.yml, called after this workflow.
         required: false
         default: ''
         type: string
+
+      embed-assets:
+        description: |
+          Every player build (but LinuxServer) first builds the current Assets for its platform and embeds
+          them in the player (Unity -contentMode assets -contentEmbed), so the app starts without
+          downloading them; ServerData/ is uploaded as remote-content-<platform>, which publish-content.yml
+          can publish as an Assets version. Leave build-addressables off: the platform jobs do it.
+        required: false
+        default: false
+        type: boolean
 
       content-platform:
-        description: "Remote content update: the platform the content is for (Android | iOS | WebGL | Windows64 | Linux64)."
-        required: false
-        default: ''
-        type: string
-
-      content-baseline:
-        description: "Remote content update: build id of the full content build the players were built with."
-        required: false
-        default: ''
-        type: string
-
-      content-state-url:
-        description: "Remote content update: public URL of the baseline's addressables_content_state.bin."
+        description: "Remote content (remote-content: assets | data): the platform the content is for (Android | iOS | WebGL | Windows64 | Linux64)."
         required: false
         default: ''
         type: string
 
       content-release-id:
-        description: "Data release (remote-content: data): its id d-YYYYMMDD-HHMMSS-xxxxxx, one for every platform of the release."
+        description: "Remote content: its release id, one for every platform of the release: a-YYYYMMDD-HHMMSS-xxxxxx (assets) or d-YYYYMMDD-HHMMSS-xxxxxx (data)."
         required: false
         default: ''
         type: string
 
       content-data-version:
         description: "Data release (remote-content: data): the blueprint data version to build; empty = the project's active one."
-        required: false
-        default: ''
-        type: string
-
-      content-pack-id:
-        description: "Content pack (remote-content: pack): the pack id of the project's RemoteContentConfig."
         required: false
         default: ''
         type: string
@@ -512,6 +501,22 @@ jobs:
       discord-thread-id:           ${{ steps.discord.outputs.thread-id }}
       discord-platform-thread-ids: ${{ steps.discord.outputs.platform-thread-ids }}
     steps:
+      # Before anything runs: v8's full / update / pack would otherwise build nothing and pass.
+      - name: Check remote content inputs
+        shell: bash
+        env:
+          REMOTE_CONTENT: ${{ inputs.remote-content }}
+          EMBED_ASSETS:   ${{ inputs.embed-assets }}
+        run: |
+          set -Eeuo pipefail
+          case "${REMOTE_CONTENT}" in
+            ''|assets|data) ;;
+            *) echo "::error::remote-content must be '', assets or data (got '${REMOTE_CONTENT}'). Toolkit v9 removed full, update and pack: a player embeds Assets with embed-assets (docs/REMOTE_CONTENT.md)."; exit 1 ;;
+          esac
+          if [[ "${EMBED_ASSETS}" == "true" && -n "${REMOTE_CONTENT}" ]]; then
+            echo "::warning::embed-assets builds Assets in every player job and remote-content '${REMOTE_CONTENT}' in the Addressables job: both run."
+          fi
+
       - name: Checkout (shallow — only needs ProjectVersion.txt)
         uses: actions/checkout@v4
         with:
@@ -741,9 +746,9 @@ jobs:
           SEL_IOS:           ${{ steps.flow.outputs.build-ios }}
           SEL_TESTS:         ${{ steps.flow.outputs.run-tests }}
           SEL_ADDRESSABLES:  ${{ steps.flow.outputs.build-addressables }}
-          # A content update builds on the runner its platform's player would use (same OS, same
-          # line endings, same asset hashes as the baseline): runs-on-content.
-          RS_CONTENT_PLATFORM: ${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data' || inputs.remote-content == 'pack') && inputs.content-platform || '' }}
+          # Remote content builds on the runner its platform's player would use (same OS, same
+          # line endings, so the same bundle hashes as the players' embedded Assets): runs-on-content.
+          RS_CONTENT_PLATFORM: ${{ (inputs.remote-content == 'assets' || inputs.remote-content == 'data') && inputs.content-platform || '' }}
           RS_LANE:                      pipeline
           RS_LEGACY_LABELS_BY_PLATFORM: ${{ steps.flow.outputs.runner-labels-by-platform }}
           RS_LEGACY_LABELS_LINUX:       ${{ steps.flow.outputs.runner-labels-linux }}
@@ -1220,16 +1225,14 @@ jobs:
     with:
       platform:            Addressables
       artifact-name:       ${{ needs.resolve-config.outputs.build-type }}-addressables
-      content-mode:            ${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data' || inputs.remote-content == 'pack') && inputs.remote-content || '' }}
-      content-baseline:        ${{ inputs.content-baseline }}
-      content-state-url:       ${{ inputs.content-state-url }}
+      # Passed as is: the job refuses anything but '', assets and data (v8's full, update and pack included).
+      content-mode:            ${{ inputs.remote-content }}
       content-target-platform: ${{ inputs.content-platform }}
       content-release-id:      ${{ inputs.content-release-id }}
       content-data-version:    ${{ inputs.content-data-version }}
-      content-pack-id:         ${{ inputs.content-pack-id }}
-      # A content update, data release or pack (remote-content: update | data) builds no player, so the
-      # node says what it builds instead of the configuration ("Production" when no environment was given).
-      node-label:          ${{ inputs.remote-content == 'update' && format('Content update {0}', inputs.content-platform) || inputs.remote-content == 'data' && format('Data release {0}', inputs.content-platform) || inputs.remote-content == 'pack' && format('Pack {0} {1}', inputs.content-pack-id, inputs.content-platform) || needs.resolve-config.outputs.label-addressables }}
+      # Assets or a data release builds no player, so the node says what it builds instead of the
+      # configuration ("Production" when no environment was given).
+      node-label:          ${{ inputs.remote-content == 'assets' && format('Assets {0}', inputs.content-platform) || inputs.remote-content == 'data' && format('Data release {0}', inputs.content-platform) || needs.resolve-config.outputs.label-addressables }}
       configuration:       ${{ needs.resolve-config.outputs.configuration }}
       artifact-type:       ADDRESSABLES
       app-version:         ${{ needs.resolve-config.outputs.app-version }}
@@ -1319,10 +1322,9 @@ jobs:
       runner-selected:     ${{ matrix.runner-selected || '' }}
       build-profile:       ${{ matrix.build-profile || '' }}
       clean-build:         ${{ fromJSON(needs.resolve-config.outputs.clean-build) }}
-      # Remote content full: each platform builds its own content (its baseline) before its player.
-      # A dedicated server (LinuxServer) downloads no content: it builds as before.
-      build-addressables:  ${{ inputs.remote-content == 'full' && matrix.platform != 'LinuxServer' }}
-      content-mode:        ${{ inputs.remote-content == 'full' && matrix.platform != 'LinuxServer' && 'full' || '' }}
+      # Embedded Assets: each platform builds the current Assets for itself and embeds them in its player.
+      # A dedicated server (LinuxServer) loads no content: it builds as before.
+      embed-assets:        ${{ inputs.embed-assets && matrix.platform != 'LinuxServer' }}
       android-export-type: ${{ needs.resolve-config.outputs.android-export-type }}
       toolkit-ref:         ${{ needs.resolve-config.outputs.toolkit-ref }}
       submodule-auth:      ${{ inputs.submodule-auth || 'token' }}
