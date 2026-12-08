@@ -103,12 +103,14 @@ on:
 
       remote-content:
         description: |
-          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update.
+          Remote content (docs/REMOTE_CONTENT.md): '' (off) | full | update | data.
           full   — every platform build first builds its Addressables content for its own
                    target (a new baseline) and uploads ServerData/ as remote-content-<platform>.
                    Leave build-addressables off: the platform jobs do it.
           update — a content update for content-baseline, built by the Addressables job
                    (set build-addressables: true, platform None, content-platform).
+          data   — a data release (the blueprint data alone, in its own catalog) with the id
+                   content-release-id, built by the Addressables job like update.
           Publishing to the storages is publish-content.yml, called after this workflow.
         required: false
         default: ''
@@ -128,6 +130,18 @@ on:
 
       content-state-url:
         description: "Remote content update: public URL of the baseline's addressables_content_state.bin."
+        required: false
+        default: ''
+        type: string
+
+      content-release-id:
+        description: "Data release (remote-content: data): its id d-YYYYMMDD-HHMMSS-xxxxxx, one for every platform of the release."
+        required: false
+        default: ''
+        type: string
+
+      content-data-version:
+        description: "Data release (remote-content: data): the blueprint data version to build; empty = the project's active one."
         required: false
         default: ''
         type: string
@@ -721,7 +735,7 @@ jobs:
           SEL_ADDRESSABLES:  ${{ steps.flow.outputs.build-addressables }}
           # A content update builds on the runner its platform's player would use (same OS, same
           # line endings, same asset hashes as the baseline): runs-on-content.
-          RS_CONTENT_PLATFORM: ${{ inputs.remote-content == 'update' && inputs.content-platform || '' }}
+          RS_CONTENT_PLATFORM: ${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data') && inputs.content-platform || '' }}
           RS_LANE:                      pipeline
           RS_LEGACY_LABELS_BY_PLATFORM: ${{ steps.flow.outputs.runner-labels-by-platform }}
           RS_LEGACY_LABELS_LINUX:       ${{ steps.flow.outputs.runner-labels-linux }}
@@ -1198,13 +1212,15 @@ jobs:
     with:
       platform:            Addressables
       artifact-name:       ${{ needs.resolve-config.outputs.build-type }}-addressables
-      content-mode:            ${{ inputs.remote-content == 'update' && 'update' || '' }}
+      content-mode:            ${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data') && inputs.remote-content || '' }}
       content-baseline:        ${{ inputs.content-baseline }}
       content-state-url:       ${{ inputs.content-state-url }}
       content-target-platform: ${{ inputs.content-platform }}
-      # A content update (remote-content: update) builds no player, so the node says what it
-      # builds instead of the configuration ("Production" when no environment was given).
-      node-label:          ${{ inputs.remote-content == 'update' && format('Content update {0}', inputs.content-platform) || needs.resolve-config.outputs.label-addressables }}
+      content-release-id:      ${{ inputs.content-release-id }}
+      content-data-version:    ${{ inputs.content-data-version }}
+      # A content update or data release (remote-content: update | data) builds no player, so the
+      # node says what it builds instead of the configuration ("Production" when no environment was given).
+      node-label:          ${{ inputs.remote-content == 'update' && format('Content update {0}', inputs.content-platform) || inputs.remote-content == 'data' && format('Data release {0}', inputs.content-platform) || needs.resolve-config.outputs.label-addressables }}
       configuration:       ${{ needs.resolve-config.outputs.configuration }}
       artifact-type:       ADDRESSABLES
       app-version:         ${{ needs.resolve-config.outputs.app-version }}

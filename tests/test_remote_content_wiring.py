@@ -21,8 +21,8 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 TEMPLATE = REPO_ROOT / "templates" / "consumer-12-remote-content.yml"
 RUN_UNITY_PLAYER = REPO_ROOT / "scripts" / "build" / "run_unity_player.sh"
 
-CONTENT_INPUTS = ("content-mode", "content-baseline", "content-state-url", "content-target-platform")
-PIPELINE_INPUTS = ("remote-content", "content-platform", "content-baseline", "content-state-url")
+CONTENT_INPUTS = ("content-mode", "content-baseline", "content-state-url", "content-target-platform", "content-release-id", "content-data-version")
+PIPELINE_INPUTS = ("remote-content", "content-platform", "content-baseline", "content-state-url", "content-release-id", "content-data-version")
 
 
 def load(path):
@@ -142,7 +142,8 @@ def run_prep(build_job, tmp_path, **env):
     out = tmp_path / "github_output"
     out.write_text("")
     full = dict(os.environ, GITHUB_OUTPUT=str(out), GITHUB_ENV=str(tmp_path / "github_env"),
-                CONTENT_MODE="", CONTENT_BASELINE="", CONTENT_BUILD_TARGET="", STATE_URL="", PROJECT="proj")
+                CONTENT_MODE="", CONTENT_BASELINE="", CONTENT_BUILD_TARGET="", STATE_URL="", PROJECT="proj",
+                CONTENT_RELEASE_ID="", CONTENT_DATA_VERSION="")
     full.update(env)
     r = subprocess.run([_bash(), "-c", script], cwd=tmp_path, capture_output=True, text=True, env=full)
     outputs = dict(l.split("=", 1) for l in out.read_text().splitlines() if "=" in l)
@@ -168,6 +169,10 @@ def test_prepare_maps_every_platform(build_job, tmp_path, platform, target):
     ({"CONTENT_MODE": "full"}, "needs content-target-platform"),
     ({"CONTENT_MODE": "full", "CONTENT_BUILD_TARGET": "LinuxServer"}, "No remote content"),
     ({"CONTENT_MODE": "update", "CONTENT_BUILD_TARGET": "Android"}, "needs content-baseline"),
+    ({"CONTENT_MODE": "data", "CONTENT_BUILD_TARGET": "Android"}, "needs content-release-id"),
+    ({"CONTENT_MODE": "data", "CONTENT_BUILD_TARGET": "Android", "CONTENT_RELEASE_ID": "d-1; rm -rf /"}, "needs content-release-id"),
+    ({"CONTENT_MODE": "data", "CONTENT_BUILD_TARGET": "Android", "CONTENT_RELEASE_ID": "d-20261207-112954-436bba",
+      "CONTENT_DATA_VERSION": "1.0 -executeMethod X"}, "content-data-version may hold"),
     ({"CONTENT_MODE": "full", "CONTENT_BUILD_TARGET": "Android", "PROJECT": "/"}, "relative path"),
     ({"CONTENT_MODE": "full", "CONTENT_BUILD_TARGET": "Android", "PROJECT": "../other"}, "relative path"),
     ({"CONTENT_MODE": "full", "CONTENT_BUILD_TARGET": "Android", "PROJECT": "a/../.."}, "relative path"),
@@ -179,6 +184,18 @@ def test_prepare_rejects_bad_input_before_deleting_anything(build_job, tmp_path,
     assert r.returncode != 0
     assert message in r.stdout + r.stderr
     assert keep.exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("version,params", [
+    ("", "-contentMode data -contentReleaseId d-20261207-112954-436bba"),
+    ("0.0.2", "-contentMode data -contentReleaseId d-20261207-112954-436bba -contentDataVersion 0.0.2"),
+])
+def test_prepare_data_release(build_job, tmp_path, version, params):
+    r, outputs = run_prep(build_job, tmp_path, CONTENT_MODE="data", CONTENT_BUILD_TARGET="Android",
+                          CONTENT_RELEASE_ID="d-20261207-112954-436bba", CONTENT_DATA_VERSION=version)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert outputs == {"target": "Android", "params": params}
 
 
 @needs_bash
@@ -198,13 +215,22 @@ def test_pipeline_content_inputs_are_optional_strings_defaulting_off(pipeline_wf
     assert spec.get("description")
 
 
-def test_pipeline_update_goes_to_the_addressables_job(pipeline_wf):
+def test_pipeline_update_and_data_go_to_the_addressables_job(pipeline_wf):
     w = pipeline_wf["jobs"]["build-addressables"]["with"]
     assert w["platform"] == "Addressables"
-    assert w["content-mode"] == "${{ inputs.remote-content == 'update' && 'update' || '' }}"
+    assert w["content-mode"] == "${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data') && inputs.remote-content || '' }}"
     assert w["content-baseline"] == "${{ inputs.content-baseline }}"
     assert w["content-state-url"] == "${{ inputs.content-state-url }}"
     assert w["content-target-platform"] == "${{ inputs.content-platform }}"
+    assert w["content-release-id"] == "${{ inputs.content-release-id }}"
+    assert w["content-data-version"] == "${{ inputs.content-data-version }}"
+    assert "Data release" in w["node-label"]
+
+
+def test_platform_job_passes_the_data_release_to_unity(build_job):
+    env = build_job["env"]
+    assert env["CONTENT_RELEASE_ID"] == "${{ inputs.content-release-id }}"
+    assert env["CONTENT_DATA_VERSION"] == "${{ inputs.content-data-version }}"
 
 
 def test_pipeline_full_goes_to_every_player_row_but_a_server(pipeline_wf):

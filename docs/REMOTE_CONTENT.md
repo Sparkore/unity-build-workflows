@@ -17,7 +17,16 @@ Every storage holds the same files:
 {project}/{platform}/builds/{buildId}/content-build.json  what the build produced (written last: present = complete)
 {project}/{platform}/builds/{buildId}/addressables_content_state.bin   full builds: the state a content update needs
 {project}/{platform}/channels/{channel}/{baseline}.json   the release manifest a channel serves to one player baseline
+{project}/{platform}/data/{releaseId}/catalog_data.*      a data release: the game data alone, in its own catalog
+{project}/{platform}/data/{releaseId}/data-build.json      what the data release produced (written last)
+{project}/{platform}/overrides.json                       per app version overrides and data experiments (written by a hub)
 ```
+
+- **data release**: the game data (for GameFoundation, the `Blueprint` group)
+  built apart from the assets, with an id `d-YYYYMMDD-HHMMSS-xxxxxx` shared by
+  every platform of the release. A channel's manifest (schema 2) names an assets
+  build and a data release separately, so data is versioned, promoted, rolled
+  back and A/B tested on its own. Its bundles live in `bundles/` with the others.
 
 - **baseline**: the build id of the full content build a player was built with.
   A player only reads manifests of its own baseline; content updates are built
@@ -36,6 +45,15 @@ Every storage holds the same files:
 |---|---|---|
 | Player + new baseline | `remote-content: full` (leave `build-addressables` off) | each platform job builds its content for its own target, stamps the baseline, builds the player, uploads `ServerData/` as `remote-content-<platform>` |
 | Content update | `remote-content: update`, `build-addressables: true`, platform `None`, `content-platform`, `content-baseline`, `content-state-url` | the Addressables job downloads the baseline's state, builds an update for `content-platform`, uploads `remote-content-<platform>` |
+| Data release | `remote-content: data`, `build-addressables: true`, platform `None`, `content-platform`, `content-release-id`, optional `content-data-version` | the Addressables job builds the data release for `content-platform` (on its player's runner, like an update), uploads `remote-content-<platform>` |
+
+A data release builds one platform per pipeline run: run it once per platform
+with the same `content-release-id` (see `templates/consumer-13-data-release.yml`,
+which makes the id and fans out). The id must match `d-YYYYMMDD-HHMMSS-xxxxxx`
+and the data version may hold letters, digits, `.`, `_` and `-`; anything else
+stops the run before Unity starts. Unity gets `-contentMode data
+-contentReleaseId <id> [-contentDataVersion <version>]` (the native lanes also
+export `CONTENT_RELEASE_ID` and `CONTENT_DATA_VERSION`).
 
 A content update runs on the runner the `content-platform` player job would get
 (`runs-on-content`), not on the Addressables runner: the update must be built on the
@@ -117,8 +135,14 @@ Bundles already present (same hashed name) are skipped on every storage.
 
 `hub-url` + secret `HUB_TOKEN`: after publishing, the script POSTs
 `{"report": <content-build.json>, "storages": [{"id", "ok", "uploaded", "skipped"}]}`
-with `Authorization: Bearer <HUB_TOKEN>`. A failed registration is a warning;
-the content is published either way.
+with `Authorization: Bearer <HUB_TOKEN>` (for a data release, `report` is its
+`data-build.json`, `kind: "data"`). A failed registration is a warning; the
+content is published either way.
+
+Serving a data release is done in the hub: promoting it rewrites the manifest
+of every baseline of a channel after checking the players' data schema, and app
+version mappings and data A/B tests are published to Firebase Remote Config or
+`overrides.json`. `--promote-channel` therefore refuses a data release.
 
 ## Script
 

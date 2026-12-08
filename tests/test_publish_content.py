@@ -297,3 +297,87 @@ def test_the_script_is_python_3_8():
     import ast
     source = (REPO_ROOT / "scripts" / "content" / "publish_content.py").read_text(encoding="utf-8")
     ast.parse(source, feature_version=(3, 8))
+
+
+# ── Data releases (remote-content: data) ─────────────────────────────────────
+
+RELEASE = "d-20260101-000000-abcdef"
+
+
+def make_data_release(root):
+    base = root / PROJECT / PLATFORM
+    (base / "bundles").mkdir(parents=True, exist_ok=True)
+    folder = base / "data" / RELEASE
+    folder.mkdir(parents=True)
+    (base / "bundles" / "blueprint_all.bundle").write_bytes(b"D" * 8)
+    (folder / "catalog_data.bin").write_bytes(b"c" * 3)
+    (folder / "catalog_data.hash").write_bytes(b"h")
+    files = [
+        {"path": f"{PROJECT}/{PLATFORM}/bundles/blueprint_all.bundle", "size": 8, "md5": ""},
+        {"path": f"{PROJECT}/{PLATFORM}/data/{RELEASE}/catalog_data.bin", "size": 3, "md5": ""},
+        {"path": f"{PROJECT}/{PLATFORM}/data/{RELEASE}/catalog_data.hash", "size": 1, "md5": ""},
+    ]
+    report = {"schema": 1, "kind": "data", "project": PROJECT, "platform": PLATFORM, "releaseId": RELEASE,
+              "dataVersion": "0.0.2", "dataSchema": 1, "catalog": "catalog_data.bin", "totalBytes": 12, "files": files}
+    (folder / "data-build.json").write_text(json.dumps(report))
+    return folder / "data-build.json"
+
+
+def publish_data(tmp_path, monkeypatch, net, extra=(), with_build=False):
+    root = make_build(tmp_path) if with_build else tmp_path / "ServerData"
+    make_data_release(root)
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
+    monkeypatch.setenv("HUB_TOKEN", "tok")
+    monkeypatch.delenv("HUB_CONTENT_REGISTER_URL", raising=False)
+    return pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2])] + list(extra), opener=net)
+
+
+def test_data_release_uploads_bundles_first_and_its_report_last(tmp_path, monkeypatch):
+    net = FakeNet()
+    assert publish_data(tmp_path, monkeypatch, net) == 0
+    puts = net.puts()
+    urls = [r.full_url for r in puts]
+    assert urls[0].endswith("/bundles/blueprint_all.bundle")
+    assert urls[-1].endswith(f"/data/{RELEASE}/data-build.json")
+    assert sum(u.endswith("data-build.json") for u in urls) == 1
+    # The release folder is immutable (a new release gets a new id); its bundle too.
+    assert all(r.get_header("Cache-control") == pc.IMMUTABLE for r in puts)
+
+
+def test_data_release_bundle_already_on_storage_is_skipped(tmp_path, monkeypatch):
+    net = FakeNet(existing={"blueprint_all.bundle": 8})
+    assert publish_data(tmp_path, monkeypatch, net) == 0
+    assert not any(u.full_url.endswith("blueprint_all.bundle") for u in net.puts())
+
+
+def test_assets_build_and_data_release_in_one_root_are_both_published(tmp_path, monkeypatch):
+    net = FakeNet()
+    assert publish_data(tmp_path, monkeypatch, net, with_build=True) == 0
+    urls = [r.full_url for r in net.puts()]
+    assert any(u.endswith(f"/builds/{BUILD}/content-build.json") for u in urls)
+    assert any(u.endswith(f"/data/{RELEASE}/data-build.json") for u in urls)
+
+
+def test_data_release_registers_with_the_hub_as_kind_data(tmp_path, monkeypatch):
+    net = FakeNet()
+    assert publish_data(tmp_path, monkeypatch, net, extra=["--hub-url", "https://hub.example/api/content"]) == 0
+    hub = [r for r in net.requests if r.full_url == "https://hub.example/api/content"]
+    body = json.loads(hub[0].data)
+    assert body["report"]["kind"] == "data" and body["report"]["releaseId"] == RELEASE
+    assert body["storages"] == [{"id": "r2", "ok": True, "uploaded": 4, "skipped": 0}]  # 3 files + the report
+
+
+def test_data_release_cannot_be_promoted_from_ci(tmp_path, monkeypatch, capsys):
+    net = FakeNet()
+    assert publish_data(tmp_path, monkeypatch, net, extra=["--promote-channel", "dev"]) == 1
+    assert not net.requests
+    assert "promoted in the hub" in capsys.readouterr().err
+
+
+def test_data_report_needs_its_fields(tmp_path):
+    path = make_data_release(tmp_path / "ServerData")
+    report = json.loads(path.read_text())
+    del report["dataVersion"]
+    path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="dataVersion"):
+        pc.load_report(path)
