@@ -20,6 +20,8 @@ Every storage holds the same files:
 {project}/{platform}/data/{releaseId}/catalog_data.*      a data release: the game data alone, in its own catalog
 {project}/{platform}/data/{releaseId}/data-build.json      what the data release produced (written last)
 {project}/{platform}/overrides.json                       per app version overrides and data experiments (written by a hub)
+{project}/{platform}/baselines/{appVersion}.json          the baseline of an app version (written when its full build is published)
+{project}/{platform}/baselines/latest.json                the baseline published last
 ```
 
 - **data release**: the game data (for GameFoundation, the `Blueprint` group)
@@ -30,7 +32,14 @@ Every storage holds the same files:
 
 - **baseline**: the build id of the full content build a player was built with.
   A player only reads manifests of its own baseline; content updates are built
-  against that baseline's content state.
+  against that baseline's content state. Publishing a full build writes
+  `baselines/{appVersion}.json` and `baselines/latest.json`
+  (`{"baseline", "buildId", "appVersion", "createdAt"}`, `max-age=60`), so a
+  content update names its players by app version:
+  `publish_content.py resolve-baseline --base-url <public URL or {path} template>
+  --project P --platform X --app-version 1.2.0` (empty = latest, a build id is
+  passed through) prints `baseline=` and `state-url=`. A baseline published
+  before 7.4.0 has no pointer: name it by its build id.
 - **channel**: dev, staging, prod... A manifest names the build the channel
   serves and the storages to read it from, in priority order. Promote and
   rollback rewrite it (with `--promote-channel` here, or from a hub).
@@ -45,10 +54,10 @@ Every storage holds the same files:
 |---|---|---|
 | Player + new baseline | `remote-content: full` (leave `build-addressables` off) | each platform job builds its content for its own target, stamps the baseline, builds the player, uploads `ServerData/` as `remote-content-<platform>` |
 | Content update | `remote-content: update`, `build-addressables: true`, platform `None`, `content-platform`, `content-baseline`, `content-state-url` | the Addressables job downloads the baseline's state, builds an update for `content-platform`, uploads `remote-content-<platform>` |
-| Data release | `remote-content: data`, `build-addressables: true`, platform `None`, `content-platform`, `content-release-id`, optional `content-data-version` | the Addressables job builds the data release for `content-platform` (on its player's runner, like an update), uploads `remote-content-<platform>` |
+| Data release | `remote-content: data`, `build-addressables: true`, platform `None`, `content-platform`, `content-release-id`, optional `content-data-version` | the Addressables job builds the data release for `content-platform` (on its player's runner, like an update), uploads `remote-content-<platform>-data` (its own name: one run may build a platform's update and its data) |
 
 A data release builds one platform per pipeline run: run it once per platform
-with the same `content-release-id` (see `templates/consumer-13-data-release.yml`,
+with the same `content-release-id` (see `templates/consumer-12-content-release.yml`,
 which makes the id and fans out). The id must match `d-YYYYMMDD-HHMMSS-xxxxxx`
 and the data version may hold letters, digits, `.`, `_` and `-`; anything else
 stops the run before Unity starts. Unity gets `-contentMode data
@@ -61,8 +70,15 @@ OS the baseline was built on. A checkout on another OS has other line endings (G
 for Windows converts to CRLF), Unity hashes every text asset differently, and the
 update re-ships every asset of the player's groups.
 
-Then the caller runs `publish-content.yml` (see
-`templates/consumer-12-remote-content.yml`), which downloads every
+`templates/consumer-12-content-release.yml` is the one workflow a game needs for
+content after its players shipped: choose `Data`, `Assets` or `Assets + Data` and
+the platforms; a plan job makes the data release id, resolves each platform's
+baseline from the app version (empty = latest) and builds one matrix row per
+(part, platform); every row runs `unity-pipeline.yml` on its platform's runner and
+one `publish-content.yml` job uploads them all, only when every row succeeded (a
+data release must exist on every platform it names). Promoting is left to the hub.
+
+Then the caller runs `publish-content.yml`, which downloads every
 `remote-content-*` artifact of the run and publishes it.
 
 With `content-mode` set, the Addressables build gets `-buildTarget` for the
