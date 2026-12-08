@@ -346,7 +346,10 @@ def test_template_builds_every_planned_row_and_publishes_after_them():
     assert publish["with"]["toolkit-ref"] == ref, "the publish script must come from the same ref as the workflow"
     checkout = step_named(plan, "Checkout toolkit")
     assert checkout["with"]["ref"] == ref, "the plan resolves baselines with the script of the same release"
-    assert build["needs"] == "plan" and publish["needs"] == "build"
+    assert build["needs"] == "plan" and publish["needs"] == ["plan", "build"]
+    # Updates are numbered after their baseline's app version, which only the plan knows.
+    assert publish["with"]["baseline-versions"] == "${{ needs.plan.outputs.baseline-versions }}"
+    assert publish["with"]["notes"] == "${{ inputs.notes }}"
     assert build["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.matrix) }}"
     assert build["strategy"]["fail-fast"] is False
     w = build["with"]
@@ -356,7 +359,7 @@ def test_template_builds_every_planned_row_and_publishes_after_them():
     assert w["content-state-url"] == "${{ matrix.state-url }}"
     assert "needs.plan.outputs.release-id" in w["content-release-id"]
     run = plan["steps"][-1]["run"]
-    assert "resolve-baseline" in run
+    assert "resolve-baseline" in run and "baseline-version=" in run
     assert 'part: "update"' in run and 'part: "data"' in run
     assert "${{" not in run, "inputs reach the script through env, never inlined"
 
@@ -364,3 +367,16 @@ def test_template_builds_every_planned_row_and_publishes_after_them():
 def test_data_and_assets_of_a_platform_upload_different_artifacts(build_job):
     name = step_named(build_job, "Upload remote content")["with"]["name"]
     assert "inputs.content-mode == 'data' && '-data'" in name
+
+
+def test_publish_numbers_versions_and_never_promotes():
+    wf = load(REPO_ROOT / ".github" / "workflows" / "publish-content.yml")
+    inputs = triggers(wf)["workflow_call"]["inputs"]
+    assert "promote-channel" not in inputs, "serving is chosen in the hub, never by CI"
+    assert {"baseline-versions", "notes"} <= set(inputs)
+    job = wf["jobs"]["publish"]
+    # Version numbers are allocated by the publish: two of one repository must never interleave.
+    assert job["concurrency"]["group"] == "publish-content-${{ github.repository }}"
+    assert job["concurrency"]["cancel-in-progress"] is False
+    run = step_named(job, "Publish")["run"]
+    assert "--github-output" in run and "--promote-channel" not in run

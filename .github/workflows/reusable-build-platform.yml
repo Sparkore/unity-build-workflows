@@ -188,7 +188,8 @@ on:
       content-state-url:
         description: |
           Remote content update: public URL of that baseline's addressables_content_state.bin
-          (…/builds/<baseline>/addressables_content_state.bin on a storage). Needs no secret.
+          (…/assets/<baseline version>/addressables_content_state.bin on a storage; resolve-baseline
+          prints it). Needs no secret.
         required: false
         default: ''
         type: string

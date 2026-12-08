@@ -9,44 +9,42 @@ project's, e.g. the GameFoundation `RemoteContent` module, which writes the
 
 ## Storage layout
 
-Every storage holds the same files:
+The storage holds **versions only**. Which version each environment (dev,
+staging, prod) serves is decided in a hub, which writes one small `live.json`.
 
 ```
-{project}/{platform}/bundles/{bundle}                     immutable, content-hashed names shared by every build
-{project}/{platform}/builds/{buildId}/catalog_content.*   the catalog of one build
-{project}/{platform}/builds/{buildId}/content-build.json  what the build produced (written last: present = complete)
-{project}/{platform}/builds/{buildId}/addressables_content_state.bin   full builds: the state a content update needs
-{project}/{platform}/channels/{channel}/{baseline}.json   the release manifest a channel serves to one player baseline
-{project}/{platform}/data/{releaseId}/catalog_data.*      a data release: the game data alone, in its own catalog
-{project}/{platform}/data/{releaseId}/data-build.json      what the data release produced (written last)
-{project}/{platform}/overrides.json                       per app version overrides and data experiments (written by a hub)
-{project}/{platform}/baselines/{appVersion}.json          the baseline of an app version (written when its full build is published)
-{project}/{platform}/baselines/latest.json                the baseline published last
+{project}/{platform}/bundles/{bundle}                          immutable, content-hashed names shared by every version
+{project}/{platform}/assets/{version}/catalog_content.*        the catalog of one assets version
+{project}/{platform}/assets/{version}/content-build.json       what it holds (written last: present = complete)
+{project}/{platform}/assets/{version}/addressables_content_state.bin   full builds: the state a content update needs
+{project}/{platform}/data/{version}/catalog_data.*             a data version: the game data alone, in its own catalog
+{project}/{platform}/data/{version}/data-build.json            what it holds (written last)
+{project}/{platform}/live.json                                 written by the hub only: what each environment serves
 ```
 
-- **data release**: the game data (for GameFoundation, the `Blueprint` group)
-  built apart from the assets, with an id `d-YYYYMMDD-HHMMSS-xxxxxx` shared by
-  every platform of the release. A channel's manifest (schema 2) names an assets
-  build and a data release separately, so data is versioned, promoted, rolled
-  back and A/B tested on its own. Its bundles live in `bundles/` with the others.
+### Versions
 
-- **baseline**: the build id of the full content build a player was built with.
-  A player only reads manifests of its own baseline; content updates are built
-  against that baseline's content state. Publishing a full build writes
-  `baselines/{appVersion}.json` and `baselines/latest.json`
-  (`{"baseline", "buildId", "appVersion", "createdAt"}`, `max-age=60`), so a
-  content update names its players by app version:
+| Part | Version | Example | Numbered per |
+|---|---|---|---|
+| Assets | `{appVersion}.{n}` | `0.0.1.3` | platform and app version. A full build (a new baseline, built with its player) and its content updates share the count |
+| Data | `{blueprintVersion}.{n}` | `0.0.1.4` | blueprint version; one release gets the same number on every platform |
+
+- The number is allocated by `publish` as the first one free on every storage
+  (a version's report is its marker; nothing deletes a report, so there are no
+  gaps). `publish-content.yml` runs one publish per repository at a time.
+- Unity still builds into `builds/{buildId}/` and `data/{releaseId}/`; the files
+  are uploaded under the version folder, and the uploaded report gains
+  `version`, `baselineVersion` (assets), `notes` and `commitSubject`. `buildId`
+  and `releaseId` stay in it for traceability.
+- **baseline**: the full build a player was built with. A content update is
+  built against its content state and numbered after its app version:
   `publish_content.py resolve-baseline --base-url <public URL or {path} template>
-  --project P --platform X --app-version 1.2.0` (empty = latest, a build id is
-  passed through) prints `baseline=` and `state-url=`. A baseline published
-  before 7.4.0 has no pointer: name it by its build id.
-- **channel**: dev, staging, prod... A manifest names the build the channel
-  serves and the storages to read it from, in priority order. Promote and
-  rollback rewrite it (with `--promote-channel` here, or from a hub).
-- Bundles and build folders are uploaded with
-  `Cache-Control: public, max-age=31536000, immutable`; manifests with
-  `max-age=60`, so a promote reaches players within a minute while bundles stay
-  in the CDN cache.
+  --project P --platform X --app-version 0.0.1` finds the last full build of app
+  0.0.1 (or give the assets version of a full build, `0.0.1.1`) and prints
+  `baseline=` (its build id), `baseline-version=` and `state-url=`.
+- Everything is uploaded with `Cache-Control: public, max-age=31536000,
+  immutable`: a version never changes. `live.json` is the hub's, with a short
+  cache, so a change reaches players within a minute.
 
 ## Pipeline
 
@@ -58,7 +56,8 @@ Every storage holds the same files:
 
 A data release builds one platform per pipeline run: run it once per platform
 with the same `content-release-id` (see `templates/consumer-12-content-release.yml`,
-which makes the id and fans out). The id must match `d-YYYYMMDD-HHMMSS-xxxxxx`
+which makes the id and fans out); publishing them together gives them one data
+version. The id must match `d-YYYYMMDD-HHMMSS-xxxxxx`
 and the data version may hold letters, digits, `.`, `_` and `-`; anything else
 stops the run before Unity starts. Unity gets `-contentMode data
 -contentReleaseId <id> [-contentDataVersion <version>]` (the native lanes also
@@ -73,10 +72,11 @@ update re-ships every asset of the player's groups.
 `templates/consumer-12-content-release.yml` is the one workflow a game needs for
 content after its players shipped: choose `Data`, `Assets` or `Assets + Data` and
 the platforms; a plan job makes the data release id, resolves each platform's
-baseline from the app version (empty = latest) and builds one matrix row per
-(part, platform); every row runs `unity-pipeline.yml` on its platform's runner and
-one `publish-content.yml` job uploads them all, only when every row succeeded (a
-data release must exist on every platform it names). Promoting is left to the hub.
+baseline from the app version and builds one matrix row per (part, platform);
+every row runs `unity-pipeline.yml` on its platform's runner and one
+`publish-content.yml` job numbers and uploads them all, only when every row
+succeeded (a data release must exist on every platform it names), with the
+run's `notes`. Serving is chosen in the hub.
 
 Then the caller runs `publish-content.yml`, which downloads every
 `remote-content-*` artifact of the run and publishes it.
@@ -104,7 +104,7 @@ standalone Addressables job also builds (for Linux) on every push.
 
 A repository variable, a JSON list. `kind` is `r2`, `s3` or `ccd`;
 `public_base_url` is where players read the files (a prefix, or a template with
-`{path}`); `priority` orders the storages in a promoted manifest (lowest first).
+`{path}`); `priority` orders the storages players try (lowest first).
 
 ```json
 [
@@ -155,26 +155,25 @@ with `Authorization: Bearer <HUB_TOKEN>` (for a data release, `report` is its
 `data-build.json`, `kind: "data"`). A failed registration is a warning; the
 content is published either way.
 
-Serving a data release is done in the hub: promoting it rewrites the manifest
-of every baseline of a channel after checking the players' data schema, and app
-version mappings and data A/B tests are published to Firebase Remote Config or
-`overrides.json`. `--promote-channel` therefore refuses a data release.
+Serving is done in the hub only: it writes `live.json` (per environment and
+app version: the assets and data versions, plus data A/B rules) after checking
+the players' data schema, and keeps the history for rollback. CI never changes
+what players get.
 
 ## Script
 
 ```bash
-python3 scripts/content/publish_content.py publish --root ServerData \
-  [--targets '<json>'] [--only r2,ccd] [--promote-channel dev] [--hub-url URL] [--dry-run]
+python3 scripts/content/publish_content.py publish --root ServerData   [--targets '<json>'] [--only r2,ccd] [--baseline-versions '{"Android": "0.0.1.1"}']   [--notes TEXT] [--commit-subject TEXT] [--github-output FILE] [--hub-url URL] [--dry-run]
+python3 scripts/content/publish_content.py resolve-baseline --base-url URL --project P --platform X --app-version 0.0.1
 python3 scripts/content/publish_content.py fetch-state --url <state url> --out <file>
 ```
 
 Exit 1 when any storage failed; the other storages are still published.
 
-- With `--promote-channel`, the manifests are written only after every storage
-  has received the build, only to the storages that did, and they list every
-  configured storage except the ones that failed in this run.
-- `--only` re-publishes to some storages (e.g. one that failed); the manifest
-  still lists every storage of `CONTENT_TARGETS`. An id that is not in the list
-  is an error.
-- `publish-content.yml` takes `toolkit-ref` (default `v7`): pass the same ref as
+- A storage that cannot be read while numbering is left out of the run and
+  reported failed; the others get the version.
+- `--only` re-publishes to some storages; an id that is not in the list is an
+  error.
+- `--github-output` appends `versions={"assets-Android": "0.0.1.3", "data-Android": "0.0.1.4"}`.
+- `publish-content.yml` takes `toolkit-ref` (default `v8`): pass the same ref as
   its `uses:` so the workflow and the script come from one release.
