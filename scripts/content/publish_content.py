@@ -11,6 +11,13 @@ file to publish, with paths in the storage layout shared by game, CI and hub:
     {project}/{platform}/builds/{buildId}/...                 one build: catalog, report, state
     {project}/{platform}/channels/{channel}/{baseline}.json   the manifest a channel serves
     {project}/{platform}/data/{releaseId}/...                 one data release: data catalog + data-build.json
+    {project}/{platform}/baselines/{appVersion}.json          the baseline of an app version (full builds)
+    {project}/{platform}/baselines/latest.json                the baseline published last
+
+Publishing a full build (a new baseline, built with its player) also writes the
+two baseline pointers, {"baseline", "buildId", "appVersion", "createdAt"}, so a
+content update can name the players by app version instead of by build id:
+`resolve-baseline` reads them back from the public URL (no secret needed).
 
 A data release (`remote-content: data`, report `data-build.json`, kind "data")
 is the blueprint data built apart from the assets, in its own catalog. It is
@@ -53,6 +60,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -60,6 +68,10 @@ import urllib.request
 from pathlib import Path
 
 REPORT_FILE = "content-build.json"
+BASELINES_DIR = "baselines"
+LATEST_BASELINE = "latest"
+BUILD_ID_PATTERN = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$")
+APP_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 DATA_REPORT_FILE = "data-build.json"
 MANIFEST_SCHEMA = 1
 
@@ -309,6 +321,32 @@ def manifest_key(report, channel):
     return f"{report['project']}/{report['platform']}/channels/{channel}/{report['baseline']}.json"
 
 
+def baseline_pointers(report):
+    """The baseline pointers a full build writes: (key, body) for its app version and for latest."""
+    if is_data(report) or report.get("mode") != "full":
+        return []
+    body = json.dumps({
+        "baseline": report["baseline"],
+        "buildId": report["buildId"],
+        "appVersion": report.get("appVersion", ""),
+        "createdAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }, indent=2).encode()
+    names = [LATEST_BASELINE]
+    version = str(report.get("appVersion") or "")
+    if APP_VERSION_PATTERN.match(version) and version != LATEST_BASELINE:
+        names.insert(0, version)
+    else:
+        warn(f"{report['buildId']}: no usable appVersion in the report, only {LATEST_BASELINE}.json points at it")
+    return [(f"{report['project']}/{report['platform']}/{BASELINES_DIR}/{name}.json", body) for name in names]
+
+
+def public_url(base, key):
+    """A storage's public URL of a key: a base URL, or a template with {path} (Unity CCD's entry_by_path)."""
+    if "{path}" in base:
+        return base.replace("{path}", urllib.parse.quote(key, safe="/"))
+    return f"{base.rstrip('/')}/{urllib.parse.quote(key, safe='/')}"
+
+
 def register_with_hub(url, token, report, results, opener=None):
     body = json.dumps({"report": report, "storages": results}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
@@ -368,6 +406,11 @@ def run_publish(args, opener=None):
             try:
                 storage = make_storage(target, credentials, opener)
                 uploaded, skipped = publish_to(storage, report, args.root, report_path, args.dry_run)
+                # After the report: a pointer never names a build that is not complete on that storage.
+                for key, body in baseline_pointers(report):
+                    if not args.dry_run:
+                        storage.put(key, body, "application/json", SHORT)
+                    uploaded += 1
                 log(f"  {target['id']}: {uploaded} uploaded, {skipped} already there")
                 results.append({"id": target["id"], "ok": True, "uploaded": uploaded, "skipped": skipped})
                 published.append((target, storage))
@@ -433,6 +476,44 @@ def run_fetch_state(args, opener=None):
     return 0
 
 
+def run_resolve_baseline(args, opener=None):
+    """Turns an app version (empty = the latest) or a build id into the baseline build id and its content state URL."""
+    wanted = (args.app_version or "").strip()
+    if BUILD_ID_PATTERN.match(wanted):
+        baseline = wanted
+    else:
+        name = wanted or LATEST_BASELINE
+        if not APP_VERSION_PATTERN.match(name):
+            error(f"'{wanted}' is neither an app version nor a build id like 20261207-084322-7c25cc.")
+            return 1
+        url = public_url(args.base_url, f"{args.project}/{args.platform}/{BASELINES_DIR}/{name}.json")
+        try:
+            with (opener or urllib.request.urlopen)(urllib.request.Request(url, headers={"Cache-Control": "no-cache"}), timeout=60) as response:
+                pointer = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            what = f"app version {wanted}" if wanted else "any app version"
+            error(f"No baseline for {what} on {args.platform} (HTTP {exc.code} for {url}). A baseline is published with "
+                  "its player (Build / Development or Release with remote content); a baseline published before "
+                  "toolkit 7.4.0 is named by its build id (Hub > Content > Builds).")
+            return 1
+        except Exception as exc:
+            error(f"Could not read {url}: {exc}")
+            return 1
+        baseline = str(pointer.get("baseline") or "")
+        if not BUILD_ID_PATTERN.match(baseline):
+            error(f"{url} names no baseline build id.")
+            return 1
+    state = public_url(args.base_url, f"{args.project}/{args.platform}/builds/{baseline}/addressables_content_state.bin")
+    log(f"{args.platform}: baseline {baseline}")
+    lines = f"baseline={baseline}\nstate-url={state}\n"
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as handle:
+            handle.write(lines)
+    else:
+        sys.stdout.write(lines)
+    return 0
+
+
 def main(argv=None, opener=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -452,10 +533,19 @@ def main(argv=None, opener=None):
     fetch.add_argument("--url", required=True)
     fetch.add_argument("--out", required=True)
 
+    resolve = sub.add_parser("resolve-baseline", help="find the baseline build id of an app version")
+    resolve.add_argument("--base-url", required=True, help="public base URL of the primary storage, or a {path} template")
+    resolve.add_argument("--project", required=True)
+    resolve.add_argument("--platform", required=True)
+    resolve.add_argument("--app-version", default="", help="an app version, a baseline build id, or empty for the latest")
+    resolve.add_argument("--github-output", default="", help="append baseline= and state-url= here (default: stdout)")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "publish":
             return run_publish(args, opener)
+        if args.command == "resolve-baseline":
+            return run_resolve_baseline(args, opener)
         return run_fetch_state(args, opener)
     except ValueError as exc:
         error(str(exc))

@@ -1,14 +1,14 @@
 # publish-content.yml — upload remote content to the storages.
 #
-# A pipeline run with `remote-content: full | update` leaves one artifact per
-# platform, `remote-content-<platform>`: the project's ServerData/ folder, with
+# A pipeline run with `remote-content: full | update | data` leaves one artifact
+# per platform, `remote-content-<platform>` (`-data` for a data release): the project's ServerData/ folder, with
 # a content-build.json per build. This workflow downloads them and uploads every
 # build to every storage of CONTENT_TARGETS (Cloudflare R2, Unity CCD, any
 # S3-compatible bucket), then optionally points a channel at it and registers
 # it with a hub. Logic: scripts/content/publish_content.py; layout, storages
 # and the game side: docs/REMOTE_CONTENT.md.
 #
-# Caller: templates/consumer-12-remote-content.yml
+# Caller: templates/consumer-12-content-release.yml
 
 name: Publish remote content
 

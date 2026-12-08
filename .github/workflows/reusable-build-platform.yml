@@ -1725,7 +1725,8 @@ jobs:
         if: ${{ inputs.content-mode != '' && steps.ios-guard.outputs.blocked != 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: remote-content-${{ inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform }}
+          # A data release gets its own name: one run may build the assets update and the data of a platform.
+          name: remote-content-${{ inputs.platform != 'Addressables' && inputs.platform || inputs.content-target-platform }}${{ inputs.content-mode == 'data' && '-data' || '' }}
           path: ${{ inputs.project-path }}/ServerData/
           if-no-files-found: error
           retention-days: ${{ inputs.artifact-retention-days }}

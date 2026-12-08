@@ -18,7 +18,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-TEMPLATE = REPO_ROOT / "templates" / "consumer-12-remote-content.yml"
+TEMPLATE = REPO_ROOT / "templates" / "consumer-12-content-release.yml"
 RUN_UNITY_PLAYER = REPO_ROOT / "scripts" / "build" / "run_unity_player.sh"
 
 CONTENT_INPUTS = ("content-mode", "content-baseline", "content-state-url", "content-target-platform", "content-release-id", "content-data-version")
@@ -319,7 +319,7 @@ def test_publish_checks_out_the_script_without_credentials(publish_wf):
     assert "scripts/content/publish_content.py" in step_named(publish_wf["jobs"]["publish"], "Publish")["run"]
 
 
-# ── templates/consumer-12-remote-content.yml ─────────────────────────────────
+# ── templates/consumer-12-content-release.yml ────────────────────────────────
 
 def test_template_calls_the_workflows_with_names_they_have(pipeline_wf, publish_wf):
     template = load(TEMPLATE)
@@ -336,17 +336,31 @@ def test_template_calls_the_workflows_with_names_they_have(pipeline_wf, publish_
                 assert name in job.get("with", {}), f"template {job_name} misses required input {name}"
 
 
-def test_template_builds_an_update_and_publishes_after_it():
+def test_template_builds_every_planned_row_and_publishes_after_them():
     template = load(TEMPLATE)
-    build, publish = template["jobs"]["build"], template["jobs"]["publish"]
+    plan, build, publish = template["jobs"]["plan"], template["jobs"]["build"], template["jobs"]["publish"]
     assert build["uses"].split("@")[0].endswith("/.github/workflows/unity-pipeline.yml")
     assert publish["uses"].split("@")[0].endswith("/.github/workflows/publish-content.yml")
-    assert build["uses"].rsplit("@", 1)[1] == publish["uses"].rsplit("@", 1)[1]
-    assert publish["with"]["toolkit-ref"] == publish["uses"].rsplit("@", 1)[1], \
-        "the publish script must come from the same ref as the workflow"
-    assert build["with"]["remote-content"] == "update"
-    assert build["with"]["build-addressables"] is True
-    assert build["with"]["platform"] == "None"
-    assert publish["needs"] == "build"
-    assert re.search(r"/builds/\$\{\{ inputs\.baseline \}\}/addressables_content_state\.bin$",
-                     build["with"]["content-state-url"])
+    ref = build["uses"].rsplit("@", 1)[1]
+    assert publish["uses"].rsplit("@", 1)[1] == ref
+    assert publish["with"]["toolkit-ref"] == ref, "the publish script must come from the same ref as the workflow"
+    checkout = step_named(plan, "Checkout toolkit")
+    assert checkout["with"]["ref"] == ref, "the plan resolves baselines with the script of the same release"
+    assert build["needs"] == "plan" and publish["needs"] == "build"
+    assert build["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    assert build["strategy"]["fail-fast"] is False
+    w = build["with"]
+    assert w["remote-content"] == "${{ matrix.part }}"
+    assert w["build-addressables"] is True and w["platform"] == "None"
+    assert w["content-baseline"] == "${{ matrix.baseline }}"
+    assert w["content-state-url"] == "${{ matrix.state-url }}"
+    assert "needs.plan.outputs.release-id" in w["content-release-id"]
+    run = plan["steps"][-1]["run"]
+    assert "resolve-baseline" in run
+    assert 'part: "update"' in run and 'part: "data"' in run
+    assert "${{" not in run, "inputs reach the script through env, never inlined"
+
+
+def test_data_and_assets_of_a_platform_upload_different_artifacts(build_job):
+    name = step_named(build_job, "Upload remote content")["with"]["name"]
+    assert "inputs.content-mode == 'data' && '-data'" in name

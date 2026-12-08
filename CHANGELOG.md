@@ -10,6 +10,27 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Added
+
+- **Baselines by app version:** publishing a full build also writes
+  `{project}/{platform}/baselines/{appVersion}.json` and `baselines/latest.json`, and
+  `publish_content.py resolve-baseline` turns an app version (empty = latest, or a build
+  id) into the baseline and its content state URL, from the public URL (no secret).
+- `templates/consumer-12-content-release.yml` (**Content / Release**): one workflow for
+  `Data`, `Assets` or `Assets + Data` on one or both platforms. A plan job makes the data
+  release id and resolves the baselines, one matrix row per (part, platform), one publish.
+
+### Changed
+
+- A data release uploads its artifact as `remote-content-<platform>-data`, so one run can
+  build a platform's assets update and its data (`publish-content.yml` still takes
+  `remote-content-*`).
+
+### Removed
+
+- `templates/consumer-12-remote-content.yml` and `consumer-13-data-release.yml`, replaced
+  by `consumer-12-content-release.yml`.
+
 ## [7.3.0] — 2026-12-08
 
 ### Added

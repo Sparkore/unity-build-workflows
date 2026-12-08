@@ -112,7 +112,7 @@ def publish(tmp_path, monkeypatch, net, targets=(R2,), extra=()):
 def test_uploads_bundles_first_and_report_last(tmp_path, monkeypatch):
     net = FakeNet()
     assert publish(tmp_path, monkeypatch, net) == 0
-    urls = [r.full_url for r in net.puts()]
+    urls = [r.full_url for r in net.puts() if "/baselines/" not in r.full_url]
     assert urls[0].endswith("/bundles/remote_abc.bundle")
     assert urls[-1].endswith(f"/builds/{BUILD}/content-build.json")
     assert all(u.startswith("https://acc.r2.cloudflarestorage.com/content/game/Android/") for u in urls)
@@ -122,7 +122,8 @@ def test_bundles_and_builds_are_immutable(tmp_path, monkeypatch):
     net = FakeNet()
     publish(tmp_path, monkeypatch, net)
     for request in net.puts():
-        assert request.get_header("Cache-control") == pc.IMMUTABLE
+        if "/baselines/" not in request.full_url:   # the pointers move: short cache
+            assert request.get_header("Cache-control") == pc.IMMUTABLE
 
 
 def test_existing_bundle_is_skipped(tmp_path, monkeypatch, capsys):
@@ -148,7 +149,7 @@ def test_ccd_uploads_through_signed_url(tmp_path, monkeypatch):
     net = FakeNet()
     assert publish(tmp_path, monkeypatch, net, targets=(CCD,)) == 0
     signed = [r for r in net.puts() if r.full_url == "https://upload.example/x"]
-    assert len(signed) == 4   # bundle, catalog .bin, .hash, report
+    assert len(signed) == 5   # bundle, catalog .bin, .hash, report, baselines/latest.json
     creates = [r for r in net.requests if r.get_method() == "POST" and r.full_url.endswith("/entries/")]
     assert creates and creates[0].get_header("Authorization").startswith("Basic ")
 
@@ -381,3 +382,83 @@ def test_data_report_needs_its_fields(tmp_path):
     path.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="dataVersion"):
         pc.load_report(path)
+
+
+# ── Baseline pointers and resolve-baseline ───────────────────────────────────
+
+def test_a_full_build_points_its_app_version_and_latest_at_itself_after_the_report(tmp_path, monkeypatch):
+    root = make_build(tmp_path)
+    report_path = root / PROJECT / PLATFORM / "builds" / BUILD / "content-build.json"
+    report = json.loads(report_path.read_text())
+    report_path.write_text(json.dumps(dict(report, appVersion="1.2.0")))
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
+    monkeypatch.delenv("HUB_CONTENT_REGISTER_URL", raising=False)
+    net = FakeNet()
+    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2])], opener=net) == 0
+    puts = net.puts()
+    urls = [r.full_url for r in puts]
+    assert urls[-2].endswith(f"/{PROJECT}/{PLATFORM}/baselines/1.2.0.json")
+    assert urls[-1].endswith(f"/{PROJECT}/{PLATFORM}/baselines/latest.json")
+    assert urls[-3].endswith("/content-build.json")
+    pointer = json.loads(puts[-1].data)
+    assert pointer["baseline"] == BUILD and pointer["appVersion"] == "1.2.0"
+    assert puts[-1].headers["Cache-control"] == pc.SHORT
+
+
+def test_an_update_writes_no_baseline_pointer(tmp_path, monkeypatch):
+    root = tmp_path / "x"
+    report = {"project": PROJECT, "platform": PLATFORM, "buildId": BUILD, "baseline": "20250101-000000-aaaaaa", "mode": "update"}
+    assert pc.baseline_pointers(report) == []
+    assert pc.baseline_pointers({"kind": "data", "mode": "full"}) == []
+    only_latest = pc.baseline_pointers(dict(report, mode="full", appVersion="../x"))
+    assert [k for k, _ in only_latest] == [f"{PROJECT}/{PLATFORM}/baselines/latest.json"]
+
+
+class PointerNet:
+    def __init__(self, pointers):
+        self.pointers = pointers
+        self.urls = []
+
+    def __call__(self, request, timeout=None):
+        self.urls.append(request.full_url)
+        for fragment, body in self.pointers.items():
+            if fragment in request.full_url:
+                return FakeResponse(200, json.dumps(body).encode())
+        raise urllib.error.HTTPError(request.full_url, 404, "nf", {}, io.BytesIO())
+
+
+def resolve(tmp_path, net, version, base="https://cdn.example.com"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    out = tmp_path / "out.txt"
+    code = pc.main(["resolve-baseline", "--base-url", base, "--project", PROJECT, "--platform", PLATFORM,
+                    "--app-version", version, "--github-output", str(out)], opener=net)
+    return code, (out.read_text() if out.exists() else "")
+
+
+def test_resolve_an_app_version_and_the_latest(tmp_path):
+    net = PointerNet({"/baselines/1.2.0.json": {"baseline": BUILD}, "/baselines/latest.json": {"baseline": "20260202-000000-bbbbbb"}})
+    code, out = resolve(tmp_path, net, "1.2.0")
+    assert code == 0
+    assert f"baseline={BUILD}\n" in out
+    assert f"state-url=https://cdn.example.com/{PROJECT}/{PLATFORM}/builds/{BUILD}/addressables_content_state.bin\n" in out
+    code, out = resolve(tmp_path / "l", net, "")
+    assert code == 0 and "baseline=20260202-000000-bbbbbb" in out
+    assert net.urls == [f"https://cdn.example.com/{PROJECT}/{PLATFORM}/baselines/1.2.0.json",
+                        f"https://cdn.example.com/{PROJECT}/{PLATFORM}/baselines/latest.json"]
+
+
+def test_resolve_a_build_id_needs_no_lookup_and_fills_a_path_template(tmp_path):
+    net = PointerNet({})
+    code, out = resolve(tmp_path, net, BUILD, base="https://ccd.example/entry/?path={path}")
+    assert code == 0 and net.urls == []
+    assert f"state-url=https://ccd.example/entry/?path={PROJECT}/{PLATFORM}/builds/{BUILD}/addressables_content_state.bin" in out
+
+
+def test_resolve_fails_clearly_for_an_unknown_version_or_a_bad_value(tmp_path, capsys):
+    code, out = resolve(tmp_path, PointerNet({}), "9.9.9")
+    assert code == 1 and out == ""
+    assert "No baseline for app version 9.9.9 on Android" in capsys.readouterr().err
+    code, _ = resolve(tmp_path / "b", PointerNet({}), "1.0 beta")
+    assert code == 1
+    code, _ = resolve(tmp_path / "c", PointerNet({"/latest.json": {"baseline": "nope"}}), "")
+    assert code == 1
