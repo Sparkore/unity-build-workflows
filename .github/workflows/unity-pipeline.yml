@@ -501,22 +501,6 @@ jobs:
       discord-thread-id:           ${{ steps.discord.outputs.thread-id }}
       discord-platform-thread-ids: ${{ steps.discord.outputs.platform-thread-ids }}
     steps:
-      # Before anything runs: v8's full / update / pack would otherwise build nothing and pass.
-      - name: Check remote content inputs
-        shell: bash
-        env:
-          REMOTE_CONTENT: ${{ inputs.remote-content }}
-          EMBED_ASSETS:   ${{ inputs.embed-assets }}
-        run: |
-          set -Eeuo pipefail
-          case "${REMOTE_CONTENT}" in
-            ''|assets|data) ;;
-            *) echo "::error::remote-content must be '', assets or data (got '${REMOTE_CONTENT}'). Toolkit v9 removed full, update and pack: a player embeds Assets with embed-assets (docs/REMOTE_CONTENT.md)."; exit 1 ;;
-          esac
-          if [[ "${EMBED_ASSETS}" == "true" && -n "${REMOTE_CONTENT}" ]]; then
-            echo "::warning::embed-assets builds Assets in every player job and remote-content '${REMOTE_CONTENT}' in the Addressables job: both run."
-          fi
-
       - name: Checkout (shallow — only needs ProjectVersion.txt)
         uses: actions/checkout@v4
         with:
@@ -540,6 +524,22 @@ jobs:
             ${{ vars.RUNNER_POLICY_FILE || '.github/unity-runner-policy.json' }}
             ${{ vars.DISCORD_CONFIG_FILE || '.github/discord.json' }}
           sparse-checkout-cone-mode: false
+
+      # Before any build is planned: v8's full / update / pack would otherwise build nothing and pass.
+      - name: Check remote content inputs
+        shell: bash
+        env:
+          REMOTE_CONTENT: ${{ inputs.remote-content }}
+          EMBED_ASSETS:   ${{ inputs.embed-assets }}
+        run: |
+          set -Eeuo pipefail
+          case "${REMOTE_CONTENT}" in
+            ''|assets|data) ;;
+            *) echo "::error::remote-content must be '', assets or data (got '${REMOTE_CONTENT}'). Toolkit v9 removed full, update and pack: a player embeds Assets with embed-assets (docs/REMOTE_CONTENT.md)."; exit 1 ;;
+          esac
+          if [[ "${EMBED_ASSETS}" == "true" && -n "${REMOTE_CONTENT}" ]]; then
+            echo "::warning::embed-assets builds Assets in every player job and remote-content '${REMOTE_CONTENT}' in the Addressables job: both run."
+          fi
 
       - name: Resolve Unity version
         id: version

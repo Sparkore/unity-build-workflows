@@ -309,10 +309,11 @@ def _pipeline_check(pipeline_wf):
     return step_named(pipeline_wf["jobs"]["resolve-config"], "Check remote content inputs")
 
 
-def test_pipeline_checks_remote_content_first(pipeline_wf):
-    steps = steps_of(pipeline_wf["jobs"]["resolve-config"])
-    assert steps[0]["name"] == "Check remote content inputs"
-    assert "${{" not in steps[0]["run"]
+def test_pipeline_checks_remote_content_before_planning(pipeline_wf):
+    steps = [s.get("name") for s in steps_of(pipeline_wf["jobs"]["resolve-config"])]
+    at = steps.index("Check remote content inputs")
+    assert at <= 2, "right after the checkout, before any resolver runs"
+    assert "${{" not in _pipeline_check(pipeline_wf)["run"]
 
 
 @needs_bash
