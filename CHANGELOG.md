@@ -10,6 +10,57 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.0.0] — 2026-12-08
+
+Two remote content lines, **Data** and **Assets**, both versioned apart from the app.
+Migration from v8: [docs/REMOTE_CONTENT.md](docs/REMOTE_CONTENT.md#migrating-from-v8).
+
+### Changed — **BREAKING**
+
+- **Assets replace assets updates.** An Assets version holds every remote Addressables
+  group (events included), is numbered `{assetSchema}.{n}` (`1.15`: one number for every
+  platform of a release, first free on every storage) and is stored under
+  `{project}/{platform}/assets/{version}/` with `assets-build.json` (`kind: "assets"`)
+  and `asset-types.json`. Unity builds it into `assets/{releaseId}/` with a release id
+  `a-YYYYMMDD-HHMMSS-xxxxxx`. Assets are no longer tied to an app version.
+- `remote-content` (`unity-pipeline.yml`) and `content-mode` (`reusable-build-platform.yml`)
+  take `''`, `assets` or `data` only; `full`, `update` and `pack` now fail the run before
+  Unity starts, on every lane. `content-release-id` carries `a-…` or `d-…`, both checked.
+- `publish-content.yml`: input `only` is renamed `storages`; `baseline-versions` is removed;
+  `toolkit-ref` defaults to `v9`. Output `versions` is `{"assets-<platform>": "1.15",
+  "data-<platform>": "0.0.1.4"}`.
+- `publish_content.py` publishes kinds `assets` and `data` only and refuses v8 reports
+  (`content-build.json`, `pack-build.json`) with a message to rebuild.
+- Content / Release template: content `Data`, `Assets` or `Data + Assets`; the plan makes one
+  Assets release id and one data release id for every platform; no app version.
+- Every template pins `@v9`.
+
+### Added
+
+- **Embedded Assets:** `embed-assets` (boolean) on `unity-pipeline.yml` and
+  `reusable-build-platform.yml`. Each player build (not LinuxServer) first builds the
+  current Assets for its platform with `-contentMode assets -contentEmbed` (Unity copies them
+  into StreamingAssets) and uploads `ServerData/` as `remote-content-<platform>`. The docker,
+  native and Windows-runner Docker lanes pass the same arguments (`CONTENT_EMBED` on the
+  native ones).
+- **Asset schema check:** before uploading Assets, `publish` compares their
+  `asset-types.json` with the latest published one of the same asset schema (read over the
+  storages' public URLs). A removed type or field fails the publish ("bump the asset schema
+  in RemoteContentConfig") unless `--allow-schema-break` / `publish-content.yml` input
+  `allow-schema-break`.
+- Content / Release template: inputs `allow-schema-break` and `runner-type`.
+- Build / Development and Build / Release templates: the boolean `build-addressables` input
+  becomes the choice `content`: `None`, `Addressables`, `Embed Assets`, or
+  `Embed Assets + publish`, which adds a `publish-content.yml` job that publishes the
+  embedded Assets.
+
+### Removed
+
+- Addressables content updates and their baselines: `content-baseline`, `content-state-url`,
+  `publish_content.py resolve-baseline` and `fetch-state`, `--baseline-versions`,
+  `CONTENT_BASELINE` / `CONTENT_STATE`.
+- Content packs: `content-pack-id`, `-contentPackId`, `CONTENT_PACK_ID`, the `packs/` layout.
+
 ## [8.0.0] — 2026-12-08
 
 ### Changed — **BREAKING**

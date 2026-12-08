@@ -173,12 +173,14 @@ if [ "${PLATFORM}" = "Addressables" ] || [ "${ADDR_ONLY}" -eq 1 ]; then
   # The same arguments the docker lane passes as game-ci customParameters, so
   # a content builder can read either; CONTENT_* stay in the environment too.
   if [ -n "${CONTENT_MODE:-}" ]; then
+    case "${CONTENT_MODE}" in
+      assets|data) ;;
+      *) die "run_unity_player.sh: CONTENT_MODE must be assets or data (got '${CONTENT_MODE}'): full, update and pack were removed in toolkit v9" ;;
+    esac
     ARGS+=(-contentMode "${CONTENT_MODE}")
-    if [ -n "${CONTENT_BASELINE:-}" ]; then ARGS+=(-contentBaseline "${CONTENT_BASELINE}"); fi
-    if [ -n "${CONTENT_STATE:-}" ]; then ARGS+=(-contentState "${CONTENT_STATE}"); fi
     if [ -n "${CONTENT_RELEASE_ID:-}" ]; then ARGS+=(-contentReleaseId "${CONTENT_RELEASE_ID}"); fi
-    if [ -n "${CONTENT_DATA_VERSION:-}" ]; then ARGS+=(-contentDataVersion "${CONTENT_DATA_VERSION}"); fi
-    if [ -n "${CONTENT_PACK_ID:-}" ]; then ARGS+=(-contentPackId "${CONTENT_PACK_ID}"); fi
+    if [ "${CONTENT_EMBED:-}" = "true" ]; then ARGS+=(-contentEmbed); fi
+    if [ "${CONTENT_MODE}" = "data" ] && [ -n "${CONTENT_DATA_VERSION:-}" ]; then ARGS+=(-contentDataVersion "${CONTENT_DATA_VERSION}"); fi
   fi
 else
   # One mapping for every native lane -- the docker lanes resolve the same

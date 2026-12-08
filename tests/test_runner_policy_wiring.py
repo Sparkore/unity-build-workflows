@@ -86,7 +86,8 @@ class TestPipelineWiring:
         assert labels.index("runs-on-content") < labels.index("runs-on-addressables")
         env = step_by_id(PIPELINE, "resolve-config", "runners")["env"]
         assert "inputs.content-platform" in env["RS_CONTENT_PLATFORM"]
-        assert "inputs.remote-content == 'update'" in env["RS_CONTENT_PLATFORM"]
+        assert "inputs.remote-content == 'assets'" in env["RS_CONTENT_PLATFORM"]
+        assert "inputs.remote-content == 'data'" in env["RS_CONTENT_PLATFORM"]
 
     def test_license_gate_follows_any_docker_job(self):
         cond = PIPELINE["jobs"]["validate-license"]["if"]

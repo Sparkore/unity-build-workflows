@@ -222,8 +222,6 @@ Read by `publish-content.yml` callers and the content templates, not by the reso
 | Name | Kind | Notes |
 |---|---|---|
 | `CONTENT_TARGETS` | variable | JSON list of storages (`r2`, `ccd`, `s3`) with their public URLs and priority. |
-| `CONTENT_PROJECT` | variable | Top folder of the project on the storages (the game's RemoteContentConfig project). |
-| `CONTENT_PUBLIC_BASE_URL` | variable | Public URL of the primary storage; the content-update template reads the baseline's state from it. |
 | `HUB_CONTENT_REGISTER_URL` | variable | Optional hub endpoint that registers each published build. |
 | `CONTENT_STORAGE_CREDENTIALS` | secret | JSON keyed by storage id with that storage's keys. |
 | `HUB_TOKEN` | secret | Optional bearer token for the hub endpoint. |

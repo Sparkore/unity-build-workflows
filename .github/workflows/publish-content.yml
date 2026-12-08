@@ -1,9 +1,11 @@
 # publish-content.yml — upload remote content to the storages.
 #
-# A pipeline run with `remote-content: full | update | data` leaves one artifact
-# per platform, `remote-content-<platform>` (`-data` for a data release): the project's ServerData/ folder, with
-# a content-build.json per build. This workflow downloads them, gives each one a
-# readable version (assets {appVersion}.{n}, data {blueprintVersion}.{n}),
+# A pipeline run with `remote-content: assets | data` or `embed-assets: true` leaves
+# one artifact per platform, `remote-content-<platform>` (`-data` for a data release):
+# the project's ServerData/ folder, with an assets-build.json or data-build.json per
+# build. This workflow downloads them, gives each one a readable version, one number
+# for every platform (Assets {assetSchema}.{n}, Data {blueprintVersion}.{n}), checks
+# that Assets keep the types and fields of their asset schema,
 # uploads it to every storage of CONTENT_TARGETS (Cloudflare R2, Unity CCD, any
 # S3-compatible bucket) under that version, and registers it with a hub. Which
 # version each environment serves is chosen in the hub (Content > Releases),
@@ -24,19 +26,19 @@ on:
         required: false
         default: ''
         type: string
-      only:
-        description: Comma-separated storage ids to publish to (empty = all).
+      storages:
+        description: Comma-separated storage ids of the storage list to publish to (empty = all).
         required: false
         default: ''
         type: string
-      baseline-versions:
+      allow-schema-break:
         description: >-
-          Content updates: JSON {platform: assets version of the baseline}, e.g.
-          {"Android": "0.0.1.1"} (resolve-baseline prints it). An update is
-          numbered after its baseline's app version.
+          Publish Assets that removed a serialized type or field their asset schema's
+          latest version has (players of that schema may fail to load them). Off: such a
+          publish fails, and the fix is to bump the asset schema in RemoteContentConfig.
         required: false
-        default: ''
-        type: string
+        default: false
+        type: boolean
       notes:
         description: Release notes, stored with each version and shown in the hub.
         required: false
@@ -60,7 +62,7 @@ on:
       toolkit-ref:
         description: Toolkit ref the publish script comes from. Use the same ref as `uses:`.
         required: false
-        default: 'v8'
+        default: 'v9'
         type: string
     outputs:
       versions:
@@ -115,8 +117,8 @@ jobs:
         shell: bash
         env:
           CONTENT_TARGETS: ${{ inputs.targets }}
-          ONLY: ${{ inputs.only }}
-          BASELINE_VERSIONS: ${{ inputs.baseline-versions }}
+          STORAGES: ${{ inputs.storages }}
+          ALLOW_SCHEMA_BREAK: ${{ inputs.allow-schema-break }}
           NOTES: ${{ inputs.notes }}
           GH_TOKEN: ${{ github.token }}
           HUB_URL: ${{ inputs.hub-url }}
@@ -126,7 +128,9 @@ jobs:
           set -Eeuo pipefail
           # The subject of the built commit, shown with the version in the hub (best effort).
           SUBJECT="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" --jq '.commit.message' 2>/dev/null | head -n1 || true)"
+          EXTRA=()
+          [[ "$ALLOW_SCHEMA_BREAK" != "true" ]] || EXTRA+=(--allow-schema-break)
           python3 .toolkit/scripts/content/publish_content.py publish \
-            --root ServerData --only "$ONLY" --hub-url "$HUB_URL" \
-            --baseline-versions "$BASELINE_VERSIONS" --notes "$NOTES" --commit-subject "$SUBJECT" \
-            --github-output "$GITHUB_OUTPUT"
+            --root ServerData --only "$STORAGES" --hub-url "$HUB_URL" \
+            --notes "$NOTES" --commit-subject "$SUBJECT" \
+            --github-output "$GITHUB_OUTPUT" "${EXTRA[@]}"
