@@ -455,3 +455,49 @@ def test_resolve_refuses_an_update_unknown_versions_and_bad_values(tmp_path, cap
     assert code == 1 and "No baseline for 9.9.9 on Android" in capsys.readouterr().err
     code, _ = resolve(tmp_path / "b", ReportNet({}), "1.0 beta")
     assert code == 1
+
+
+# ── Content packs ────────────────────────────────────────────────────────────
+
+PACK_RELEASE = "p-20260101-000000-abcdef"
+
+
+def make_pack(root, platform=PLATFORM, pack="halloween"):
+    base = root / PROJECT / platform
+    (base / "bundles").mkdir(parents=True, exist_ok=True)
+    folder = base / "packs" / pack / PACK_RELEASE
+    folder.mkdir(parents=True)
+    (base / "bundles" / f"{pack}_{platform}.bundle").write_bytes(b"P" * 6)
+    (folder / "catalog_pack.json").write_bytes(b"c" * 2)
+    files = [{"path": f"{PROJECT}/{platform}/bundles/{pack}_{platform}.bundle", "size": 6, "md5": ""},
+             {"path": f"{PROJECT}/{platform}/packs/{pack}/{PACK_RELEASE}/catalog_pack.json", "size": 2, "md5": ""}]
+    (folder / "pack-build.json").write_text(json.dumps({
+        "schema": 1, "kind": "pack", "project": PROJECT, "platform": platform, "pack": pack, "releaseId": PACK_RELEASE,
+        "packSchema": 1, "catalog": "catalog_pack.json", "totalBytes": 8, "files": files}))
+
+
+def test_a_pack_is_numbered_per_pack_with_one_number_for_every_platform(tmp_path, monkeypatch):
+    root = tmp_path / "ServerData"
+    make_pack(root)
+    make_pack(root, platform="iOS")
+    monkeypatch.setenv("CONTENT_STORAGE_CREDENTIALS", json.dumps(CREDS))
+    # iOS already has halloween 1 and 2: both platforms get 3.
+    net = FakeNet(existing={f"/{PROJECT}/iOS/packs/halloween/{n}/pack-build.json": 1 for n in (1, 2)})
+    out = tmp_path / "out.txt"
+    assert pc.main(["publish", "--root", str(root), "--targets", json.dumps([R2]), "--github-output", str(out)], opener=net) == 0
+    assert json.loads(out.read_text().split("=", 1)[1]) == {"pack-halloween-Android": "3", "pack-halloween-iOS": "3"}
+    urls = [r.full_url for r in net.puts()]
+    assert any(u.endswith(f"/{PROJECT}/Android/packs/halloween/3/catalog_pack.json") for u in urls)
+    assert any(u.endswith(f"/{PROJECT}/iOS/packs/halloween/3/pack-build.json") for u in urls)
+    assert not any(PACK_RELEASE in u for u in urls), "the release-id folder is renamed to the version on upload"
+    report = json.loads([r for r in net.puts() if r.full_url.endswith("/Android/packs/halloween/3/pack-build.json")][0].data)
+    assert report["version"] == "3" and "baselineVersion" not in report
+
+
+def test_a_pack_with_a_bad_id_is_refused(tmp_path):
+    root = tmp_path / "ServerData"
+    make_pack(root)
+    path = root / PROJECT / PLATFORM / "packs" / "halloween" / PACK_RELEASE / "pack-build.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), pack="../x")))
+    with pytest.raises(ValueError, match="pack id"):
+        pc.load_report(path)

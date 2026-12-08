@@ -75,9 +75,12 @@ from pathlib import Path
 
 REPORT_FILE = "content-build.json"
 DATA_REPORT_FILE = "data-build.json"
+PACK_REPORT_FILE = "pack-build.json"
+PACK_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 STATE_FILE = "addressables_content_state.bin"
 ASSETS_DIR = "assets"
 DATA_DIR = "data"
+PACKS_DIR = "packs"
 # A version part: letters, digits, '.', '_' and '-' (an app version "0.0.1", a blueprint version "0.0.1").
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # An assets or data version: a version part, then ".{n}".
@@ -252,21 +255,39 @@ def make_storage(target, credentials, opener=None):
 
 # ── Publishing ───────────────────────────────────────────────────────────────
 
+def kind_of(report):
+    """assets (a content build), data (a data release) or pack (a content pack)."""
+    kind = report.get("kind")
+    return kind if kind in ("data", "pack") else "assets"
+
+
 def is_data(report):
-    return report.get("kind") == "data"
+    return kind_of(report) == "data"
+
+
+def is_pack(report):
+    return kind_of(report) == "pack"
+
+
+REQUIRED = {
+    "assets": ("project", "platform", "buildId", "baseline", "files"),
+    "data": ("project", "platform", "releaseId", "dataVersion", "files"),
+    "pack": ("project", "platform", "pack", "releaseId", "files"),
+}
 
 
 def load_report(path):
     report = json.loads(Path(path).read_text(encoding="utf-8"))
-    required = ("project", "platform", "releaseId", "dataVersion", "files") if is_data(report) else ("project", "platform", "buildId", "baseline", "files")
-    for field in required:
+    for field in REQUIRED[kind_of(report)]:
         if not report.get(field):
             raise ValueError(f"{path}: '{field}' is missing")
+    if is_pack(report) and not PACK_ID_PATTERN.match(str(report["pack"])):
+        raise ValueError(f"{path}: pack id '{report['pack']}' may hold letters, digits, '_' and '-' only")
     return report
 
 
 def own_report_file(report):
-    return DATA_REPORT_FILE if is_data(report) else REPORT_FILE
+    return {"assets": REPORT_FILE, "data": DATA_REPORT_FILE, "pack": PACK_REPORT_FILE}[kind_of(report)]
 
 
 def platform_root(report):
@@ -274,24 +295,37 @@ def platform_root(report):
 
 
 def build_folder(report):
-    """Where Unity wrote the build: builds/{buildId}/ or data/{releaseId}/."""
+    """Where Unity wrote the build: builds/{buildId}/, data/{releaseId}/ or packs/{pack}/{releaseId}/."""
     if is_data(report):
         return f"{platform_root(report)}/data/{report['releaseId']}/"
+    if is_pack(report):
+        return f"{platform_root(report)}/{PACKS_DIR}/{report['pack']}/{report['releaseId']}/"
     return f"{platform_root(report)}/builds/{report['buildId']}/"
 
 
-def version_folder(project, platform, kind, version):
-    return f"{project}/{platform}/{DATA_DIR if kind == 'data' else ASSETS_DIR}/{version}/"
+def version_folder(report, version):
+    """assets/{version}/, data/{version}/ or packs/{pack}/{version}/."""
+    root = platform_root(report)
+    if is_pack(report):
+        return f"{root}/{PACKS_DIR}/{report['pack']}/{version}/"
+    return f"{root}/{DATA_DIR if is_data(report) else ASSETS_DIR}/{version}/"
 
 
 def version_key(report, version):
     """The storage key of a version's report: its marker (present = the version exists and is complete)."""
-    kind = "data" if is_data(report) else "assets"
-    return version_folder(report["project"], report["platform"], kind, version) + own_report_file(report)
+    return version_folder(report, version) + own_report_file(report)
+
+
+def version_name(stem, number):
+    """{stem}.{n} (assets, data) or {n} alone (a content pack: its id is in the folder)."""
+    return f"{stem}.{number}" if stem else str(number)
 
 
 def stem_of(report, baseline_versions):
-    """The part before ".{n}": the blueprint version (data), the app version (full build) or the baseline's app version (update)."""
+    """The part before ".{n}": the blueprint version (data), the app version (full build) or the baseline's app version
+    (update); "" for a content pack (numbered {n} in its own folder)."""
+    if is_pack(report):
+        return ""
     if is_data(report):
         stem = str(report.get("dataVersion") or "")
     elif report.get("mode") == "update":
@@ -330,19 +364,18 @@ def allocate(storages, reports, stem):
     number = 1
     for storage in storages:
         for report in reports:
-            number = max(number, first_free(lambda n: storage.exists(version_key(report, f"{stem}.{n}"))))
+            number = max(number, first_free(lambda n: storage.exists(version_key(report, version_name(stem, n)))))
     return number
 
 
 def versioned(report, version, baseline_version, notes, commit_subject):
     """The report as uploaded: files moved under the version folder, plus the version fields."""
     source = build_folder(report)
-    target = version_folder(report["project"], report["platform"], "data" if is_data(report) else "assets", version)
+    target = version_folder(report, version)
     out = dict(report)
     out["version"] = version
-    out["baselineVersion"] = version if not is_data(report) and report.get("mode") != "update" else baseline_version
-    if is_data(report):
-        out.pop("baselineVersion")
+    if kind_of(report) == "assets":
+        out["baselineVersion"] = version if report.get("mode") != "update" else baseline_version
     if notes:
         out["notes"] = notes[:NOTES_MAX]
     if commit_subject:
@@ -378,6 +411,8 @@ def publish_to(storage, report, uploaded_report, root, dry_run=False):
 
 
 def describe(report):
+    if is_pack(report):
+        return f"Pack {report['pack']} {report['version']} ({report['platform']}, pack schema {report.get('packSchema', '?')}, release {report['releaseId']})"
     if is_data(report):
         return f"Data {report['version']} ({report['platform']}, blueprint {report['dataVersion']}, schema {report.get('dataSchema', '?')}, release {report['releaseId']})"
     base = "" if report.get("mode") != "update" else f", for baseline {report.get('baselineVersion')}"
@@ -433,14 +468,16 @@ def run_publish(args, opener=None):
     if args.report:
         reports = [Path(args.report)]
     else:
-        reports = sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) + sorted(Path(args.root).glob(f"*/*/data/*/{DATA_REPORT_FILE}"))
+        reports = (sorted(Path(args.root).glob(f"*/*/builds/*/{REPORT_FILE}")) + sorted(Path(args.root).glob(f"*/*/data/*/{DATA_REPORT_FILE}"))
+                   + sorted(Path(args.root).glob(f"*/*/{PACKS_DIR}/*/*/{PACK_REPORT_FILE}")))
     if not reports:
-        error(f"No {REPORT_FILE} or {DATA_REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
+        error(f"No {REPORT_FILE}, {DATA_REPORT_FILE} or {PACK_REPORT_FILE} under {args.root}: was remote content built (Remote delivery)?")
         return 1
     loaded = [(path, load_report(path)) for path in reports]
     storages = [(target, make_storage(target, credentials, opener)) for target in targets]
 
-    # Versions: one number per (platform, stem) for assets; one for every platform of a data release. A storage that
+    # Versions: one number per (platform, stem) for assets; one for every platform of a data release or of a content
+    # pack (per pack). A storage that
     # cannot be read here is left out of this publish (and reported failed): the others still get the version.
     unreachable = {}
 
@@ -460,15 +497,18 @@ def run_publish(args, opener=None):
         return number
 
     versions = {}
-    for report in (r for _, r in loaded if not is_data(r)):
+    for report in (r for _, r in loaded if kind_of(r) == "assets"):
         stem = stem_of(report, baseline_versions)
-        versions[id(report)] = f"{stem}.{number_for([report], stem)}"
-    data = [r for _, r in loaded if is_data(r)]
-    for stem in sorted({stem_of(r, baseline_versions) for r in data}):
-        group = [r for r in data if stem_of(r, baseline_versions) == stem]
+        versions[id(report)] = version_name(stem, number_for([report], stem))
+    shared = {}   # one number for every platform: data by blueprint version, packs by pack id
+    for report in (r for _, r in loaded if kind_of(r) != "assets"):
+        key = (kind_of(report), report.get("pack") or stem_of(report, baseline_versions))
+        shared.setdefault(key, []).append(report)
+    for (kind, name), group in sorted(shared.items()):
+        stem = "" if kind == "pack" else name
         number = number_for(group, stem)
         for report in group:
-            versions[id(report)] = f"{stem}.{number}"
+            versions[id(report)] = version_name(stem, number)
     if not reachable():
         error("No storage could be read: nothing was published.")
         return 1
@@ -479,7 +519,7 @@ def run_publish(args, opener=None):
     outputs = {}
     for report_path, report in loaded:
         uploaded_report = versioned(report, versions[id(report)], baseline_versions.get(report["platform"], ""), notes, commit_subject)
-        kind = "data" if is_data(report) else "assets"
+        kind = kind_of(report) if not is_pack(report) else f"pack-{report['pack']}"
         outputs[f"{kind}-{report['platform']}"] = uploaded_report["version"]
         log(f"{describe(uploaded_report)}: {len(report['files'])} file(s), {report.get('totalBytes', 0) / 1048576:.1f} MB")
         results = [{"id": t["id"], "ok": False, "error": unreachable[t["id"]]} for t, _ in storages if t["id"] in unreachable]
@@ -511,7 +551,8 @@ def run_publish(args, opener=None):
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as handle:
-                handle.write(f"### {'Data' if is_data(report) else 'Assets'} {uploaded_report['version']} ({report['platform']})\n\n"
+                title = f"Pack {report['pack']}" if is_pack(report) else "Data" if is_data(report) else "Assets"
+                handle.write(f"### {title} {uploaded_report['version']} ({report['platform']})\n\n"
                              f"{notes or commit_subject}\n\n| Storage | Result |\n|---|---|\n")
                 for r in results:
                     handle.write(f"| {r['id']} | {'ok, ' + str(r.get('uploaded')) + ' uploaded' if r['ok'] else 'FAILED: ' + r.get('error', '')} |\n")
@@ -552,7 +593,7 @@ def read_public_json(url, opener=None):
 def run_resolve_baseline(args, opener=None):
     """Turns an app version, or an assets version of a full build, into the baseline of a content update."""
     wanted = (args.app_version or "").strip()
-    report_url = lambda version: public_url(args.base_url, version_folder(args.project, args.platform, "assets", version) + REPORT_FILE)
+    report_url = lambda version: public_url(args.base_url, version_folder({"project": args.project, "platform": args.platform}, version) + REPORT_FILE)
     if not VERSION_PATTERN.match(wanted):
         error(f"'{wanted}' is not an app version (like 0.0.1) or an assets version (like 0.0.1.1).")
         return 1
@@ -584,7 +625,7 @@ def run_resolve_baseline(args, opener=None):
     if not NUMBERED_PATTERN.match(version) or not baseline:
         error(f"The report of {wanted} on {args.platform} has no version or build id.")
         return 1
-    state = public_url(args.base_url, version_folder(args.project, args.platform, "assets", version) + STATE_FILE)
+    state = public_url(args.base_url, version_folder({"project": args.project, "platform": args.platform}, version) + STATE_FILE)
     log(f"{args.platform}: baseline {version} (build {baseline})")
     lines = f"baseline={baseline}\nbaseline-version={version}\nstate-url={state}\n"
     if args.github_output:

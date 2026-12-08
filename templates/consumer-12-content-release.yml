@@ -11,6 +11,10 @@
 #                   version, as assets version {appVersion}.{n} (0.0.1.3); its
 #                   baseline is that app version's last full build.
 #   Assets + Data   both, in one run.
+#   Pack            a content pack (pack: an id of RemoteContentConfig > Content
+#                   packs): event / seasonal assets in their own catalog, NOT tied
+#                   to any app build, as pack version {n} (one number for every
+#                   platform). Every app version the hub serves it to loads it.
 # Each platform builds on its own runner, then everything is uploaded once to
 # the storages (CONTENT_TARGETS) and registered with the hub. Versions are
 # never reused; `notes` is shown with them in the hub.
@@ -24,7 +28,7 @@
 # ────────────────────────────────────────────────────────────────────────────
 
 name: Content / Release
-run-name: "${{ inputs.content }} · ${{ inputs.platforms }}${{ inputs.content != 'Data' && format(' · app {0}', inputs.app-version) || '' }}${{ inputs.content != 'Assets' && format(' · data {0}', inputs.data-version || 'active') || '' }}${{ inputs.notes != '' && format(' · {0}', inputs.notes) || '' }}"
+run-name: "${{ inputs.content }} · ${{ inputs.platforms }}${{ startsWith(inputs.content, 'Assets') && format(' · app {0}', inputs.app-version) || '' }}${{ (inputs.content == 'Data' || inputs.content == 'Assets + Data') && format(' · data {0}', inputs.data-version || 'active') || '' }}${{ inputs.content == 'Pack' && format(' · pack {0}', inputs.pack) || '' }}${{ inputs.notes != '' && format(' · {0}', inputs.notes) || '' }}"
 
 on:
   workflow_dispatch:
@@ -34,7 +38,7 @@ on:
         required: true
         default: 'Data'
         type: choice
-        options: ['Data', 'Assets', 'Assets + Data']
+        options: ['Data', 'Assets', 'Assets + Data', 'Pack']
 
       platforms:
         description: "GENERAL · Platforms"
@@ -51,6 +55,12 @@ on:
 
       data-version:
         description: "DATA · Blueprint data version (empty = the active one in BlueprintConfig). Ignored for Assets"
+        required: false
+        default: ''
+        type: string
+
+      pack:
+        description: "PACK · Content pack id (RemoteContentConfig > Content packs), e.g. event-halloween. Pack only"
         required: false
         default: ''
         type: string
@@ -79,10 +89,11 @@ jobs:
     outputs:
       matrix:            ${{ steps.plan.outputs.matrix }}
       release-id:        ${{ steps.plan.outputs.release-id }}
+      pack-release-id:   ${{ steps.plan.outputs.pack-release-id }}
       baseline-versions: ${{ steps.plan.outputs.baseline-versions }}
     steps:
       - name: Checkout toolkit
-        if: ${{ inputs.content != 'Data' }}
+        if: ${{ startsWith(inputs.content, 'Assets') }}
         uses: actions/checkout@v4
         with:
           repository: Sparkore/unity-build-workflows
@@ -97,6 +108,7 @@ jobs:
           PLATFORMS:    ${{ inputs.platforms }}
           APP_VERSION:  ${{ inputs.app-version }}
           DATA_VERSION: ${{ inputs.data-version }}
+          PACK:         ${{ inputs.pack }}
           BASE:         ${{ vars.CONTENT_PUBLIC_BASE_URL }}
           PROJECT:      ${{ vars.CONTENT_PROJECT }}
         run: |
@@ -107,7 +119,7 @@ jobs:
           fi
           ROWS='[]'
           BASELINES='{}'
-          if [[ "${CONTENT}" != 'Data' ]]; then
+          if [[ "${CONTENT}" == Assets* ]]; then
             [[ -n "${BASE}" && -n "${PROJECT}" ]] || { echo "::error::Set the variables CONTENT_PUBLIC_BASE_URL and CONTENT_PROJECT."; exit 1; }
             [[ -n "${APP_VERSION}" ]] || { echo "::error::An assets update needs app-version: the players' app version (0.0.1)."; exit 1; }
             for P in ${LIST}; do
@@ -123,14 +135,24 @@ jobs:
             done
           fi
           ID=''
-          if [[ "${CONTENT}" != 'Assets' ]]; then
+          if [[ "${CONTENT}" == 'Data' || "${CONTENT}" == 'Assets + Data' ]]; then
             ID="d-$(date -u +%Y%m%d-%H%M%S)-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             for P in ${LIST}; do
               ROWS="$(jq -c --arg p "${P}" '. + [{name: "Data \($p)", part: "data", platform: $p, baseline: "", "state-url": ""}]' <<< "${ROWS}")"
             done
             echo "- Data: blueprint ${DATA_VERSION:-active} (release \`${ID}\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
+          PACK_ID=''
+          if [[ "${CONTENT}" == 'Pack' ]]; then
+            [[ "${PACK}" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "::error::Pack needs pack: the id of a content pack (letters, digits, '_', '-')."; exit 1; }
+            PACK_ID="p-$(date -u +%Y%m%d-%H%M%S)-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            for P in ${LIST}; do
+              ROWS="$(jq -c --arg p "${P}" --arg k "${PACK}" '. + [{name: "Pack \($k) \($p)", part: "pack", platform: $p, baseline: "", "state-url": ""}]' <<< "${ROWS}")"
+            done
+            echo "- Pack \`${PACK}\` (release \`${PACK_ID}\`)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "matrix={\"include\":${ROWS}}" >> "$GITHUB_OUTPUT"
+          echo "pack-release-id=${PACK_ID}" >> "$GITHUB_OUTPUT"
           echo "release-id=${ID}" >> "$GITHUB_OUTPUT"
           echo "baseline-versions=${BASELINES}" >> "$GITHUB_OUTPUT"
 
@@ -148,7 +170,8 @@ jobs:
       content-platform: ${{ matrix.platform }}
       content-baseline: ${{ matrix.baseline }}
       content-state-url: ${{ matrix.state-url }}
-      content-release-id: ${{ matrix.part == 'data' && needs.plan.outputs.release-id || '' }}
+      content-release-id: ${{ matrix.part == 'data' && needs.plan.outputs.release-id || matrix.part == 'pack' && needs.plan.outputs.pack-release-id || '' }}
+      content-pack-id: ${{ matrix.part == 'pack' && inputs.pack || '' }}
       content-data-version: ${{ matrix.part == 'data' && inputs.data-version || '' }}
     secrets:
       UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -156,7 +179,7 @@ jobs:
       UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
       SUBMODULE_SSH_KEY: ${{ secrets.SUBMODULE_SSH_KEY }}
 
-  # Runs only when every build succeeded: a data release must exist on every platform it names.
+  # Runs only when every build succeeded: a data release or pack must exist on every platform it names.
   publish:
     name: Publish
     needs: [plan, build]

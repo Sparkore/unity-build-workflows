@@ -19,6 +19,8 @@ staging, prod) serves is decided in a hub, which writes one small `live.json`.
 {project}/{platform}/assets/{version}/addressables_content_state.bin   full builds: the state a content update needs
 {project}/{platform}/data/{version}/catalog_data.*             a data version: the game data alone, in its own catalog
 {project}/{platform}/data/{version}/data-build.json            what it holds (written last)
+{project}/{platform}/packs/{pack}/{version}/catalog_pack.*     a content pack version: event / seasonal assets in their own catalog
+{project}/{platform}/packs/{pack}/{version}/pack-build.json    what it holds (written last)
 {project}/{platform}/live.json                                 written by the hub only: what each environment serves
 ```
 
@@ -28,6 +30,12 @@ staging, prod) serves is decided in a hub, which writes one small `live.json`.
 |---|---|---|---|
 | Assets | `{appVersion}.{n}` | `0.0.1.3` | platform and app version. A full build (a new baseline, built with its player) and its content updates share the count |
 | Data | `{blueprintVersion}.{n}` | `0.0.1.4` | blueprint version; one release gets the same number on every platform |
+| Pack | `{n}` | `3` | pack id; one release gets the same number on every platform |
+
+**Content packs** are not tied to an app build: an assets update is built against its
+baseline's content state (so it belongs to one app version), a pack is a separate
+catalog that every app version can load (assets only; what it shares with the
+player's groups is copied into it). Use packs for events and seasonal content.
 
 - The number is allocated by `publish` as the first one free on every storage
   (a version's report is its marker; nothing deletes a report, so there are no
@@ -52,6 +60,7 @@ staging, prod) serves is decided in a hub, which writes one small `live.json`.
 |---|---|---|
 | Player + new baseline | `remote-content: full` (leave `build-addressables` off) | each platform job builds its content for its own target, stamps the baseline, builds the player, uploads `ServerData/` as `remote-content-<platform>` |
 | Content update | `remote-content: update`, `build-addressables: true`, platform `None`, `content-platform`, `content-baseline`, `content-state-url` | the Addressables job downloads the baseline's state, builds an update for `content-platform`, uploads `remote-content-<platform>` |
+| Content pack | `remote-content: pack`, `build-addressables: true`, platform `None`, `content-platform`, `content-pack-id`, `content-release-id` (`p-YYYYMMDD-HHMMSS-xxxxxx`) | the Addressables job builds the pack for `content-platform` (Unity `-contentMode pack -contentPackId <id> -contentReleaseId <id>`), uploads `remote-content-<platform>-pack-<id>` |
 | Data release | `remote-content: data`, `build-addressables: true`, platform `None`, `content-platform`, `content-release-id`, optional `content-data-version` | the Addressables job builds the data release for `content-platform` (on its player's runner, like an update), uploads `remote-content-<platform>-data` (its own name: one run may build a platform's update and its data) |
 
 A data release builds one platform per pipeline run: run it once per platform

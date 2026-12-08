@@ -176,6 +176,9 @@ if [ "${PLATFORM}" = "Addressables" ] || [ "${ADDR_ONLY}" -eq 1 ]; then
     ARGS+=(-contentMode "${CONTENT_MODE}")
     if [ -n "${CONTENT_BASELINE:-}" ]; then ARGS+=(-contentBaseline "${CONTENT_BASELINE}"); fi
     if [ -n "${CONTENT_STATE:-}" ]; then ARGS+=(-contentState "${CONTENT_STATE}"); fi
+    if [ -n "${CONTENT_RELEASE_ID:-}" ]; then ARGS+=(-contentReleaseId "${CONTENT_RELEASE_ID}"); fi
+    if [ -n "${CONTENT_DATA_VERSION:-}" ]; then ARGS+=(-contentDataVersion "${CONTENT_DATA_VERSION}"); fi
+    if [ -n "${CONTENT_PACK_ID:-}" ]; then ARGS+=(-contentPackId "${CONTENT_PACK_ID}"); fi
   fi
 else
   # One mapping for every native lane -- the docker lanes resolve the same

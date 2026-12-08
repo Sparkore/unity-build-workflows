@@ -33,6 +33,11 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 - `publish-content.yml`: inputs `notes`, `baseline-versions`; output `versions`. One
   publish per repository at a time (versions are numbered there).
 - Content / Release template: input `notes` (also in the run name).
+- **Content packs**: `remote-content: pack` / `content-mode: pack` with `content-pack-id`
+  builds one pack (its own catalog, not tied to an app build); `publish` uploads it to
+  `packs/{pack}/{n}/` (one number for every platform). Content / Release template: option
+  `Pack` and input `pack`. The native lanes now also pass `-contentReleaseId`,
+  `-contentDataVersion` and `-contentPackId` to Unity, like the docker lane.
 
 ## [7.4.0] — 2026-12-08
 

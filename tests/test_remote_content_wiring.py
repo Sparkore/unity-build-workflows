@@ -21,8 +21,8 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 TEMPLATE = REPO_ROOT / "templates" / "consumer-12-content-release.yml"
 RUN_UNITY_PLAYER = REPO_ROOT / "scripts" / "build" / "run_unity_player.sh"
 
-CONTENT_INPUTS = ("content-mode", "content-baseline", "content-state-url", "content-target-platform", "content-release-id", "content-data-version")
-PIPELINE_INPUTS = ("remote-content", "content-platform", "content-baseline", "content-state-url", "content-release-id", "content-data-version")
+CONTENT_INPUTS = ("content-mode", "content-baseline", "content-state-url", "content-target-platform", "content-release-id", "content-data-version", "content-pack-id")
+PIPELINE_INPUTS = ("remote-content", "content-platform", "content-baseline", "content-state-url", "content-release-id", "content-data-version", "content-pack-id")
 
 
 def load(path):
@@ -199,6 +199,24 @@ def test_prepare_data_release(build_job, tmp_path, version, params):
 
 
 @needs_bash
+def test_prepare_content_pack(build_job, tmp_path):
+    r, outputs = run_prep(build_job, tmp_path, CONTENT_MODE="pack", CONTENT_BUILD_TARGET="Android",
+                          CONTENT_PACK_ID="event-halloween", CONTENT_RELEASE_ID="p-20261207-112954-436bba")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert outputs == {"target": "Android", "params": "-contentMode pack -contentPackId event-halloween -contentReleaseId p-20261207-112954-436bba"}
+
+
+@needs_bash
+@pytest.mark.parametrize("pack,release", [("", "p-20261207-112954-436bba"), ("../x", "p-20261207-112954-436bba"),
+                                          ("event", "d-20261207-112954-436bba")])
+def test_prepare_rejects_a_bad_pack(build_job, tmp_path, pack, release):
+    r, _ = run_prep(build_job, tmp_path, CONTENT_MODE="pack", CONTENT_BUILD_TARGET="Android",
+                    CONTENT_PACK_ID=pack, CONTENT_RELEASE_ID=release)
+    assert r.returncode != 0
+    assert "content pack" in r.stdout + r.stderr
+
+
+@needs_bash
 def test_prepare_with_an_empty_project_path_stays_in_the_workspace(build_job, tmp_path):
     (tmp_path / "ServerData").mkdir()
     r, _ = run_prep(build_job, tmp_path, CONTENT_MODE="full", CONTENT_BUILD_TARGET="Android", PROJECT="")
@@ -218,19 +236,29 @@ def test_pipeline_content_inputs_are_optional_strings_defaulting_off(pipeline_wf
 def test_pipeline_update_and_data_go_to_the_addressables_job(pipeline_wf):
     w = pipeline_wf["jobs"]["build-addressables"]["with"]
     assert w["platform"] == "Addressables"
-    assert w["content-mode"] == "${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data') && inputs.remote-content || '' }}"
+    assert w["content-mode"] == "${{ (inputs.remote-content == 'update' || inputs.remote-content == 'data' || inputs.remote-content == 'pack') && inputs.remote-content || '' }}"
     assert w["content-baseline"] == "${{ inputs.content-baseline }}"
     assert w["content-state-url"] == "${{ inputs.content-state-url }}"
     assert w["content-target-platform"] == "${{ inputs.content-platform }}"
     assert w["content-release-id"] == "${{ inputs.content-release-id }}"
     assert w["content-data-version"] == "${{ inputs.content-data-version }}"
-    assert "Data release" in w["node-label"]
+    assert w["content-pack-id"] == "${{ inputs.content-pack-id }}"
+    assert "Data release" in w["node-label"] and "Pack" in w["node-label"]
 
 
 def test_platform_job_passes_the_data_release_to_unity(build_job):
     env = build_job["env"]
     assert env["CONTENT_RELEASE_ID"] == "${{ inputs.content-release-id }}"
     assert env["CONTENT_DATA_VERSION"] == "${{ inputs.content-data-version }}"
+    assert env["CONTENT_PACK_ID"] == "${{ inputs.content-pack-id }}"
+
+
+def test_template_builds_a_pack_for_every_platform():
+    template = load(TEMPLATE)
+    assert "Pack" in triggers(template)["workflow_dispatch"]["inputs"]["content"]["options"]
+    w = template["jobs"]["build"]["with"]
+    assert "pack-release-id" in w["content-release-id"]
+    assert w["content-pack-id"] == "${{ matrix.part == 'pack' && inputs.pack || '' }}"
 
 
 def test_pipeline_full_goes_to_every_player_row_but_a_server(pipeline_wf):
