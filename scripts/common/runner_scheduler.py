@@ -1709,7 +1709,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if unity_job in selection["jobs"]:
             outputs[f"runs-on-{unity_job.lower()}"] = json.dumps(
                 selection["jobs"][unity_job]["runsOn"], separators=(",", ":"))
-    if content_entry is not None:
+    # No labels for the content platform (a run with `platform: None` pinned by the runner
+    # input has no per-platform labels): write nothing, so the Addressables job falls back to
+    # runs-on-addressables. An empty "[]" would be a non-empty string to `||` in the workflow,
+    # win over that fallback and send the job to any self-hosted runner.
+    if content_entry is not None and content_entry["runsOn"]:
         outputs["runs-on-content"] = json.dumps(content_entry["runsOn"], separators=(",", ":"))
     if len(jobs) == 1:
         only = selection["jobs"][jobs[0]]
