@@ -16,7 +16,7 @@ C6  only the project's Library/ is spared, not a Library/ folder elsewhere
 C7  PROJECT_PATH '.' (project at the repository root) works
 C8  both jobs check out with clean: false and run the script after the
     toolkit checkout, passing CLEAN_BUILD and PROJECT_PATH
-C9  Windows with core.autocrlf=false: files an earlier CRLF checkout wrote are
+C9  Windows with core.autocrlf=false, core.eol=lf: files an earlier CRLF checkout wrote are
     rewritten as stored (LF), once per workspace; Library/ is kept
 C10 other OSes: nothing is rewritten
 """
@@ -158,6 +158,8 @@ def _crlf_workspace(tmp_path: Path) -> Path:
     os.utime(a, (1_600_000_000, 1_600_000_000))
     _git(repo, "update-index", "--refresh")
     _git(repo, "config", "core.autocrlf", "false")
+    # What the Windows job sets: core.eol=lf also covers `* text=auto` repositories.
+    _git(repo, "config", "core.eol", "lf")
     (repo / "Game" / "Library").mkdir(exist_ok=True)
     (repo / "Game" / "Library" / "ArtifactDB").write_bytes(b"db")
     return repo
@@ -172,7 +174,7 @@ def test_windows_rewrites_crlf_checkout_once(tmp_path):
     r = run_clean(repo, runner_os="Windows")
     assert r.returncode == 0, r.stderr
     assert (repo / "Game" / "Assets" / "a.cs").read_bytes() == LF  # C9
-    assert (repo / ".git" / "toolkit-eol-as-stored").exists()  # C9
+    assert (repo / ".git" / "toolkit-eol-lf").exists()  # C9
     assert (repo / "Game" / "Library" / "ArtifactDB").exists()  # C9
     assert "Line endings: rewrote" in r.stdout
     again = run_clean(repo, runner_os="Windows")
@@ -185,4 +187,4 @@ def test_other_os_rewrites_nothing(tmp_path):
     r = run_clean(repo, runner_os="macOS")
     assert r.returncode == 0, r.stderr
     assert (repo / "Game" / "Assets" / "a.cs").read_bytes() == CRLF  # C10
-    assert not (repo / ".git" / "toolkit-eol-as-stored").exists()  # C10
+    assert not (repo / ".git" / "toolkit-eol-lf").exists()  # C10

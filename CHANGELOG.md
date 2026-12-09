@@ -12,6 +12,15 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Fixed
 
+- **Windows checkouts set `core.eol=lf` too.** A repository whose `.gitattributes` says
+  `* text=auto` without an eol (a submodule, for example) still checked out CRLF on
+  Windows with `core.autocrlf=false`: Spine `.atlas.txt` text assets differed from the
+  macOS build. `clean_workspace.sh` rewrites such workspaces once more (new marker).
+
+## [9.0.1] — 2026-12-09
+
+### Fixed
+
 - **Content builds kept their runner pin.** With `runner-labels` pinned (Content / Release
   `runner: macOS`), `runs-on-content` was `[]`, which won over `runs-on-addressables` in the
   workflow's `||` and sent the Addressables job to any self-hosted runner. The scheduler
