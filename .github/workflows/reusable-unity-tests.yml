@@ -284,6 +284,10 @@ jobs:
           # repository stores, on every OS.
           & $git.Source config --global core.autocrlf false
           Write-Output "git core.autocrlf = $(& $git.Source config --global core.autocrlf)"
+          # A repository whose .gitattributes marks files as text without an
+          # eol (`* text=auto`) still gets core.eol, which is CRLF on Windows.
+          & $git.Source config --global core.eol lf
+          Write-Output "git core.eol = $(& $git.Source config --global core.eol)"
           # Unity and Gradle need the OS setting too; it takes admin, so only
           # say how.
           $lp = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
