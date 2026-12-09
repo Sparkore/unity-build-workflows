@@ -59,6 +59,13 @@ version whose report is present is complete on that storage.
 
 Exit code: 0 when every storage got every file, 1 otherwise. One storage
 failing does not stop the others.
+
+`fetch-baseline` runs before an Assets build: it downloads a published Assets
+version (by default the one live.json serves) with its
+addressables_content_state.bin and every bundle it lists, over the storages'
+public URLs (no credentials). Unity then builds an Addressables content update
+against it (-contentState), so unchanged assets keep that version's bundles even
+when another OS builds them (shader and texture compiler output differ).
 """
 
 import argparse
@@ -78,6 +85,8 @@ from pathlib import Path
 ASSETS_REPORT_FILE = "assets-build.json"
 DATA_REPORT_FILE = "data-build.json"
 TYPES_FILE = "asset-types.json"
+STATE_FILE = "addressables_content_state.bin"
+LIVE_FILE = "live.json"
 ASSETS_DIR = "assets"
 DATA_DIR = "data"
 KIND_DIRS = {"assets": ASSETS_DIR, "data": DATA_DIR}
@@ -672,6 +681,116 @@ def run_publish(args, opener=None):
     return 1 if failed else 0
 
 
+# ── Baseline for an Assets content update ────────────────────────────────────
+
+def read_public_bytes(url, opener=None):
+    """A file from a public storage URL, or None when it does not exist (404)."""
+    try:
+        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=300) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
+def live_assets_version(live, env, asset_schema=None, unity_version=""):
+    """The Assets version live.json serves in `env` (highest asset schema unless one is given), or None."""
+    envs = [e for e in (live or {}).get("envs") or [] if isinstance(e, dict)]
+    chosen = next((e for e in envs if e.get("id") == env), None)
+    if chosen is None:
+        return None
+    entries = [a for a in chosen.get("assets") or [] if isinstance(a, dict) and a.get("version")]
+    if asset_schema is not None:
+        entries = [a for a in entries if str(a.get("schema")) == str(asset_schema)]
+    if unity_version:
+        entries = [a for a in entries if not a.get("unityVersion") or a.get("unityVersion") == unity_version]
+    if not entries:
+        return None
+    return max(entries, key=lambda a: int(a.get("schema") or 0))["version"]
+
+
+def fetch_baseline(targets, project, platform, baseline, root, state_out, env="prod", asset_schema=None,
+                   unity_version="", opener=None):
+    """Downloads a baseline Assets version: its bundles into {root}/{project}/{platform}/bundles/ and its
+    content state to state_out. Returns the version, or None when there is no usable baseline (full build)."""
+    if baseline in ("", "none"):
+        log("Assets baseline: none (full build).")
+        return None
+    platform_root = f"{project}/{platform}"
+    ordered = sorted(targets, key=lambda t: t.get("priority", 0))
+    for target in ordered:
+        base = target.get("public_base_url")
+        if not base:
+            continue
+        try:
+            version = baseline
+            if baseline == "live":
+                live = read_public_json(public_url(base, f"{platform_root}/{LIVE_FILE}"), opener)
+                version = live_assets_version(live, env, asset_schema, unity_version)
+                if not version:
+                    warn(f"Assets baseline: {target['id']} serves no Assets version in '{env}' for {platform}; full build.")
+                    return None
+            if not VERSION_PATTERN.match(version):
+                raise ValueError(f"assets-baseline '{version}' is not a version (live, none or e.g. 1.15)")
+            folder = f"{platform_root}/{ASSETS_DIR}/{version}/"
+            report = read_public_json(public_url(base, folder + ASSETS_REPORT_FILE), opener)
+            if report is None:
+                warn(f"Assets baseline: {version} is not on {target['id']}; trying the next storage.")
+                continue
+            if unity_version and report.get("unityVersion") and report["unityVersion"] != unity_version:
+                warn(f"Assets baseline: {version} was built with Unity {report['unityVersion']}, "
+                     f"not {unity_version}; full build.")
+                return None
+            files = [f["path"] for f in report.get("files") or []]
+            if folder + STATE_FILE not in files:
+                warn(f"Assets baseline: {version} has no {STATE_FILE} (published before content updates); full build.")
+                return None
+            state = read_public_bytes(public_url(base, folder + STATE_FILE), opener)
+            if state is None:
+                raise FileNotFoundError(f"{folder}{STATE_FILE} is listed but missing on {target['id']}")
+            count = size = 0
+            for path in files:
+                if "/bundles/" not in path:
+                    continue
+                local = Path(root) / path
+                if not local.is_file():
+                    data = read_public_bytes(public_url(base, path), opener)
+                    if data is None:
+                        raise FileNotFoundError(f"{path} (in Assets {version}) is missing on {target['id']}")
+                    local.parent.mkdir(parents=True, exist_ok=True)
+                    local.write_bytes(data)
+                    size += len(data)
+                count += 1
+            Path(state_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(state_out).write_bytes(state)
+            log(f"Assets baseline: {version} from {target['id']} ({count} bundles, {size // 1024} KB downloaded).")
+            return version
+        except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+            if isinstance(exc, ValueError) and "assets-baseline" in str(exc):
+                raise
+            warn(f"Assets baseline: {target['id']} failed ({exc}); trying the next storage.")
+    if baseline == "live":
+        warn("Assets baseline: no storage could be read; full build.")
+        return None
+    raise ValueError(f"Assets baseline {baseline} could not be downloaded from any storage")
+
+
+def run_fetch_baseline(args, opener=None):
+    targets = json.loads(args.targets) if args.targets else parse_json_env("CONTENT_TARGETS", [])
+    if not targets:
+        warn("Assets baseline: no storage (CONTENT_TARGETS); full build.")
+        version = None
+    else:
+        version = fetch_baseline(targets, args.project, args.platform, args.baseline, args.root, args.state_out,
+                                 args.env, args.asset_schema, args.unity_version, opener)
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as out:
+            out.write(f"version={version or ''}\n")
+            out.write(f"state={args.state_out if version else ''}\n")
+    return 0
+
+
 def main(argv=None, opener=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -691,8 +810,22 @@ def main(argv=None, opener=None):
     publish.add_argument("--hub-token-env", default="HUB_TOKEN")
     publish.add_argument("--dry-run", action="store_true")
 
+    fetch = sub.add_parser("fetch-baseline", help="download an Assets version to build a content update against")
+    fetch.add_argument("--root", required=True, help="the ServerData folder: bundles go to {project}/{platform}/bundles/")
+    fetch.add_argument("--project", required=True)
+    fetch.add_argument("--platform", required=True)
+    fetch.add_argument("--baseline", default="live", help="live (what live.json serves in --env), a version (1.15) or none")
+    fetch.add_argument("--env", default="prod", help="the live.json environment for --baseline live")
+    fetch.add_argument("--asset-schema", help="only this asset schema (default: the highest one live)")
+    fetch.add_argument("--unity-version", default="", help="skip a baseline built with another Unity version")
+    fetch.add_argument("--state-out", required=True, help=f"where to write its {STATE_FILE}")
+    fetch.add_argument("--targets", help="storage list JSON (default: CONTENT_TARGETS)")
+    fetch.add_argument("--github-output", default="", help="append version= and state= here")
+
     args = parser.parse_args(argv)
     try:
+        if args.command == "fetch-baseline":
+            return run_fetch_baseline(args, opener)
         return run_publish(args, opener)
     except ValueError as exc:
         error(str(exc))

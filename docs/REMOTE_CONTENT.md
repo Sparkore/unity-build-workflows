@@ -34,6 +34,7 @@ staging, prod) serves is decided in a hub, which writes one small `live.json`.
 {project}/{platform}/assets/{version}/catalog_assets.*      the catalog of one Assets version
 {project}/{platform}/assets/{version}/asset-types.json      serialized types + fields the Assets use (schema check)
 {project}/{platform}/assets/{version}/assets-build.json     what it holds (written last: present = complete)
+{project}/{platform}/assets/{version}/addressables_content_state.bin   the content state its bundles were built with
 {project}/{platform}/data/{version}/catalog_data.*          a Data version: the game data alone, in its own catalog
 {project}/{platform}/data/{version}/data-build.json         what it holds (written last)
 {project}/{platform}/live.json                              written by the hub only: what each environment serves
@@ -124,9 +125,8 @@ Then the caller runs `publish-content.yml`, which downloads every
   content platform (`-buildTarget`), never the `StandaloneLinux64` default of a
   content-only build.
 - Remote content builds on the runner its platform's player would use
-  (`runs-on-content`): a checkout on another OS has other line endings (Git for Windows
-  converts to CRLF), Unity hashes every text asset differently, and every bundle would
-  differ from the ones the players have embedded.
+  (`runs-on-content`) unless pinned. Any OS may build Assets, though: see
+  [Content update against a baseline](#content-update-against-a-baseline).
 - Before the build, `ServerData/` of the project is deleted (a self-hosted runner
   would otherwise upload an earlier run's content again); `project-path` must
   therefore be a relative path inside the workspace. The content target platforms are
@@ -134,6 +134,47 @@ Then the caller runs `publish-content.yml`, which downloads every
 
 Tip: with remote content on, set `ADDRESSABLES_*_ENABLED=false`, or the
 standalone Addressables job also builds (for Linux) on every push.
+
+### Content update against a baseline
+
+Bundles built from one commit on Windows and on macOS differ (shader compiler and
+texture compressor output), and bundle names are content hashes: an Assets version
+built on another OS than the app would replace every bundle the players have. An
+Assets version (`remote-content: assets`, not `embed-assets`) is therefore an
+Addressables **content update** against a published Assets version, the baseline:
+
+1. "Prepare remote content" runs `publish_content.py fetch-baseline` after deleting
+   `ServerData/`: it reads the baseline's `assets-build.json` over the storages'
+   public URLs (no credentials), downloads every bundle it lists into
+   `ServerData/{project}/{platform}/bundles/` and its `addressables_content_state.bin`
+   into `{project-path}/ContentBaseline/`.
+2. Unity gets `-contentState ContentBaseline/addressables_content_state.bin` (and
+   `CONTENT_STATE`). The game's content builder runs Addressables' own content update:
+   changed entries (and the entries that depend on a changed asset) go to a new
+   bundle, every other entry keeps the baseline's bundle, whichever OS built it.
+3. `publish` skips the bundles the storages already have; only the update bundles
+   and the catalog are uploaded, and players download only those.
+
+| Input of `unity-pipeline.yml` | Default | |
+|---|---|---|
+| `content-targets` | `''` | the storage list (`CONTENT_TARGETS`); only `public_base_url` and `priority` are read. Empty = a full build |
+| `content-project` | `''` | the content project (`RemoteContentConfig` project) |
+| `assets-baseline` | `live` | `live` (the Assets version `live.json` serves in `assets-baseline-env`, highest asset schema), a version (`1.15`) or `none` |
+| `assets-baseline-env` | `prod` | the `live.json` environment for `live` |
+
+A full build is made, with a warning, when the baseline has no content state (a
+version published before this, so the first Assets version after an app build of a
+builder with content updates is full), was built with another Unity version, or no
+storage can be read for `live`. A named version that cannot be downloaded fails the
+job. Every Assets version publishes the state it was built with (an app build its
+own, an update its baseline's), so later updates keep comparing with the bundles
+the apps embed.
+
+```bash
+python3 scripts/content/publish_content.py fetch-baseline --root ServerData --project game --platform Android \
+  --state-out ContentBaseline/addressables_content_state.bin [--baseline live|1.15|none] [--env prod] \
+  [--asset-schema 1] [--unity-version 6000.6.7f1] [--targets '<json>'] [--github-output FILE]
+```
 
 ### Templates
 
@@ -237,7 +278,7 @@ Exit 1 when any storage failed; the other storages are still published.
 | v8 | v9 |
 |---|---|
 | `remote-content: full` on app builds (a baseline) | `embed-assets: true`; every app embeds the current Assets |
-| `remote-content: update` + `content-baseline` / `content-state-url`, `resolve-baseline`, `fetch-state` | `remote-content: assets` with `content-release-id` (`a-…`); no baseline, no content state |
+| `remote-content: update` + `content-baseline` / `content-state-url`, `resolve-baseline`, `fetch-state` | `remote-content: assets` with `content-release-id` (`a-…`); since 9.1 a content update against `assets-baseline` (an Assets version, `fetch-baseline`) |
 | `remote-content: pack` + `content-pack-id` | removed: put the pack's groups in Assets, in the background download group |
 | assets version `{appVersion}.{n}` (`0.0.1.3`), `content-build.json` | `{assetSchema}.{n}` (`1.15`), `assets-build.json` + `asset-types.json` |
 | `publish-content.yml` `baseline-versions`, `only` | removed; `storages` replaces `only`; new `allow-schema-break` |

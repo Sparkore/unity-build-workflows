@@ -10,6 +10,21 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Added
+
+- **Assets versions are Addressables content updates against a baseline** (any OS can
+  build them). "Prepare remote content" runs the new `publish_content.py fetch-baseline`:
+  the Assets version `live.json` serves (or `assets-baseline`), its bundles and its
+  `addressables_content_state.bin`, over public URLs; Unity gets `-contentState` /
+  `CONTENT_STATE` on every lane. Unchanged assets keep the baseline's bundles even when
+  another OS builds, so players download only what changed. New inputs of
+  `unity-pipeline.yml`: `content-targets`, `content-project`, `assets-baseline`
+  (`live` | a version | `none`), `assets-baseline-env`. No baseline with a content state
+  (versions published before this) = a full build with a warning. The game needs a
+  content builder that reads `-contentState` (GameFoundation Core RemoteContent).
+
+## [9.0.2] — 2026-12-09
+
 ### Fixed
 
 - **Windows checkouts set `core.eol=lf` too.** A repository whose `.gitattributes` says
