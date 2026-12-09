@@ -718,6 +718,25 @@ def test_cli_content_update_takes_the_platform_runner(tmp_path, monkeypatch):
     assert outputs["runs-on-addressables"] == '["self-hosted","macOS"]'
 
 
+def test_cli_pinned_content_without_platform_labels_keeps_the_pin(tmp_path, monkeypatch):
+    # Content / Release with runner=macOS: `platform: None` gives no per-platform labels and the
+    # dispatch pin reaches the scheduler as the linux labels. The content runner must not be "[]"
+    # (it won over runs-on-addressables and the job ran on any self-hosted runner).
+    out = tmp_path / "out"
+    monkeypatch.delenv("RUNNER_POLICY", raising=False)
+    rc = rs.main(["--jobs", "Addressables", "--inactive-jobs", "UnityTests,Addressables",
+                  "--content-platform", "Android",
+                  "--legacy-labels-by-platform", "{}",
+                  "--legacy-labels-linux", '["self-hosted","macOS"]', "--legacy-labels-source", "dispatch",
+                  "--legacy-build-engine", "local", "--legacy-activation", "none",
+                  "--policy-file", str(tmp_path / "none.json"),
+                  "--github-output", str(out), "--step-summary", str(tmp_path / "summary")])
+    assert rc == 0
+    outputs = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+    assert "runs-on-content" not in outputs
+    assert outputs["runs-on-addressables"] == '["self-hosted","macOS"]'
+
+
 def test_cli_without_content_platform_writes_no_content_runner(tmp_path, monkeypatch):
     out = tmp_path / "out"
     monkeypatch.delenv("RUNNER_POLICY", raising=False)

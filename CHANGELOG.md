@@ -10,6 +10,18 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Fixed
+
+- **Content builds kept their runner pin.** With `runner-labels` pinned (Content / Release
+  `runner: macOS`), `runs-on-content` was `[]`, which won over `runs-on-addressables` in the
+  workflow's `||` and sent the Addressables job to any self-hosted runner. The scheduler
+  now writes `runs-on-content` only when it has labels.
+- **Windows checkouts keep the stored line endings.** Windows jobs set
+  `core.autocrlf=false` before the checkout, and `clean_workspace.sh` rewrites a workspace
+  an earlier CRLF checkout left, once (project and submodules). A CRLF checkout gave other
+  Addressables bundle hashes than macOS, so remote content built on Windows replaced
+  unchanged bundles a macOS player embeds.
+
 ## [9.0.0] — 2026-12-08
 
 Two remote content lines, **Data** and **Assets**, both versioned apart from the app.
