@@ -385,8 +385,43 @@ def test_native_content_build_without_content_mode_is_unchanged():
 
 def test_native_lane_source_has_no_v8_arguments():
     text = RUN_UNITY_PLAYER.read_text(encoding="utf-8")
-    for removed in ("-contentBaseline", "-contentState", "-contentPackId"):
+    for removed in ("-contentBaseline", "-contentPackId"):
         assert removed not in text
+
+
+@needs_bash
+def test_native_assets_build_passes_the_baseline_content_state():
+    state = "ContentBaseline/addressables_content_state.bin"
+    r = _native({"CONTENT_BUILD_TARGET": "Android", "CONTENT_MODE": "assets", "CONTENT_RELEASE_ID": ASSETS_ID,
+                 "CONTENT_STATE": state})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"-contentState {state}" in r.stdout
+
+
+@needs_bash
+def test_native_data_release_never_passes_a_content_state():
+    r = _native({"CONTENT_BUILD_TARGET": "Android", "CONTENT_MODE": "data", "CONTENT_RELEASE_ID": DATA_ID,
+                 "CONTENT_STATE": "x.bin"})
+    assert "-contentState" not in r.stdout
+
+
+def test_prepare_fetches_the_assets_baseline_for_remote_assets_only(build_job):
+    prep = step_named(build_job, "Prepare remote content")
+    run = prep["run"]
+    assert "publish_content.py fetch-baseline" in run
+    assert '"${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED}" != "true"' in run
+    assert '"${BASELINE:-live}" != "none"' in run
+    assert run.index('rm -rf "${PROJECT}/ServerData"') < run.index("fetch-baseline")
+    assert "-contentState ContentBaseline/addressables_content_state.bin" in run
+    assert "CONTENT_STATE=ContentBaseline/addressables_content_state.bin" in run
+    for name in ("content-targets", "content-project", "assets-baseline", "assets-baseline-env"):
+        assert f"inputs.{name}" in str(prep["env"].values())
+
+
+def test_pipeline_passes_the_baseline_inputs_to_the_content_build():
+    text = (WORKFLOWS / "unity-pipeline.yml").read_text(encoding="utf-8")
+    for name in ("content-targets", "content-project", "assets-baseline", "assets-baseline-env"):
+        assert f"{name}:" in text and f"${{{{ inputs.{name} }}}}" in text
 
 
 # ── Docker on a Windows runner ───────────────────────────────────────────────
@@ -394,7 +429,7 @@ def test_native_lane_source_has_no_v8_arguments():
 def test_windows_docker_lane_passes_the_content_environment(platform_wf):
     text = (WORKFLOWS / "reusable-build-platform.yml").read_text(encoding="utf-8")
     assert ("-e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION "
-            "-e CONTENT_BUILD_TARGET") in text
+            "-e CONTENT_BUILD_TARGET -e CONTENT_STATE") in text
 
 
 def test_windows_docker_container_builds_embedded_assets_before_the_player():

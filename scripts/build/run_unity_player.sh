@@ -180,6 +180,7 @@ if [ "${PLATFORM}" = "Addressables" ] || [ "${ADDR_ONLY}" -eq 1 ]; then
     ARGS+=(-contentMode "${CONTENT_MODE}")
     if [ -n "${CONTENT_RELEASE_ID:-}" ]; then ARGS+=(-contentReleaseId "${CONTENT_RELEASE_ID}"); fi
     if [ "${CONTENT_EMBED:-}" = "true" ]; then ARGS+=(-contentEmbed); fi
+    if [ "${CONTENT_MODE}" = "assets" ] && [ -n "${CONTENT_STATE:-}" ]; then ARGS+=(-contentState "${CONTENT_STATE}"); fi
     if [ "${CONTENT_MODE}" = "data" ] && [ -n "${CONTENT_DATA_VERSION:-}" ]; then ARGS+=(-contentDataVersion "${CONTENT_DATA_VERSION}"); fi
   fi
 else

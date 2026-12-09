@@ -143,6 +143,35 @@ on:
         default: ''
         type: string
 
+      content-targets:
+        description: |
+          Assets (remote-content: assets): the storage list (CONTENT_TARGETS JSON; only public_base_url and
+          priority are read, no credentials) to download the baseline from. Empty = a full build.
+        required: false
+        default: ''
+        type: string
+
+      content-project:
+        description: "Assets: the content project (RemoteContentConfig project, e.g. cart-roguelike) whose baseline is downloaded."
+        required: false
+        default: ''
+        type: string
+
+      assets-baseline:
+        description: |
+          Assets: the published Assets version to build an Addressables content update against, so unchanged
+          assets keep its bundles whatever OS builds: live (what live.json serves in assets-baseline-env),
+          a version (1.15) or none (a full build). No baseline with a content state = a full build.
+        required: false
+        default: 'live'
+        type: string
+
+      assets-baseline-env:
+        description: "Assets: the live.json environment whose Assets version is the baseline (assets-baseline: live)."
+        required: false
+        default: 'prod'
+        type: string
+
       activation-strategy:
         description: "Unity license activation strategy (docker lane only): auto | manual-license | account | serial | preactivated | none"
         required: false
@@ -1230,6 +1259,10 @@ jobs:
       content-target-platform: ${{ inputs.content-platform }}
       content-release-id:      ${{ inputs.content-release-id }}
       content-data-version:    ${{ inputs.content-data-version }}
+      content-targets:         ${{ inputs.content-targets }}
+      content-project:         ${{ inputs.content-project }}
+      assets-baseline:         ${{ inputs.assets-baseline }}
+      assets-baseline-env:     ${{ inputs.assets-baseline-env }}
       # Assets or a data release builds no player, so the node says what it builds instead of the
       # configuration ("Production" when no environment was given).
       node-label:          ${{ inputs.remote-content == 'assets' && format('Assets {0}', inputs.content-platform) || inputs.remote-content == 'data' && format('Data release {0}', inputs.content-platform) || needs.resolve-config.outputs.label-addressables }}

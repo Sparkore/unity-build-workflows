@@ -207,6 +207,35 @@ on:
         default: ''
         type: string
 
+      content-targets:
+        description: |
+          Assets (content-mode assets): the storage list (CONTENT_TARGETS JSON; only public_base_url and
+          priority are read, no credentials) to download the baseline from. Empty = a full build.
+        required: false
+        default: ''
+        type: string
+
+      content-project:
+        description: "Assets: the content project (RemoteContentConfig project, e.g. cart-roguelike) whose baseline is downloaded."
+        required: false
+        default: ''
+        type: string
+
+      assets-baseline:
+        description: |
+          Assets: the published Assets version to build an Addressables content update against, so unchanged
+          assets keep its bundles whatever OS builds: live (what live.json serves in assets-baseline-env),
+          a version (1.15) or none (a full build). No baseline with a content state = a full build.
+        required: false
+        default: 'live'
+        type: string
+
+      assets-baseline-env:
+        description: "Assets: the live.json environment whose Assets version is the baseline (assets-baseline: live)."
+        required: false
+        default: 'prod'
+        type: string
+
       define-symbols:
         description: |
           Extra Scripting Define Symbols to apply before the build (';' or ','
@@ -1089,6 +1118,11 @@ jobs:
           PLATFORM:       ${{ inputs.platform }}
           INPUT_MODE:     ${{ inputs.content-mode }}
           RELEASE_ID:     ${{ inputs.content-release-id }}
+          TARGETS:        ${{ inputs.content-targets }}
+          CPROJECT:       ${{ inputs.content-project }}
+          BASELINE:       ${{ inputs.assets-baseline }}
+          BASELINE_ENV:   ${{ inputs.assets-baseline-env }}
+          UNITY_VER:      ${{ inputs.unity-version }}
         run: |
           set -Eeuo pipefail
           # ServerData/ is deleted below: never outside the workspace.
@@ -1140,7 +1174,29 @@ jobs:
           [[ "${CONTENT_EMBED}" != "true" ]] || PARAMS="${PARAMS} -contentEmbed"
           [[ "${CONTENT_MODE}" != "data" || -z "${CONTENT_DATA_VERSION}" ]] || PARAMS="${PARAMS} -contentDataVersion ${CONTENT_DATA_VERSION}"
           # Stale output of an earlier run on a self-hosted runner would be uploaded again.
-          rm -rf "${PROJECT}/ServerData"
+          rm -rf "${PROJECT}/ServerData" "${PROJECT}/ContentBaseline"
+          # Remote Assets: an Addressables content update against a published version (its state and
+          # bundles, public URLs only), so unchanged assets keep its bundles whatever OS built either.
+          # The path is relative to the project, Unity's working directory on every lane.
+          if [[ "${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED}" != "true" && -n "${TARGETS}" && "${BASELINE:-live}" != "none" ]]; then
+            if [[ -z "${CPROJECT}" ]]; then
+              echo "::warning::Assets baseline needs content-project; building in full."
+            else
+              PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+              OUT="$(mktemp)"
+              "${PY}" .toolkit/scripts/content/publish_content.py fetch-baseline \
+                --root "${PROJECT}/ServerData" --project "${CPROJECT}" --platform "${CONTENT_BUILD_TARGET}" \
+                --baseline "${BASELINE:-live}" --env "${BASELINE_ENV:-prod}" --unity-version "${UNITY_VER}" \
+                --state-out "${PROJECT}/ContentBaseline/addressables_content_state.bin" \
+                --targets "${TARGETS}" --github-output "${OUT}"
+              BASE_VERSION="$(sed -n 's/^version=//p' "${OUT}")"
+              if [[ -n "${BASE_VERSION}" ]]; then
+                PARAMS="${PARAMS} -contentState ContentBaseline/addressables_content_state.bin"
+                echo "CONTENT_STATE=ContentBaseline/addressables_content_state.bin" >> "$GITHUB_ENV"
+                echo "- Assets ${CONTENT_BUILD_TARGET}: content update against ${BASE_VERSION}" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
           echo "params=${PARAMS}" >> "$GITHUB_OUTPUT"
 
       # ── Step 7a: Build Addressables pre-step (docker lane) ────────────────
@@ -1437,7 +1493,7 @@ jobs:
             -e UNITY_LICENSE -e UNITY_EMAIL -e UNITY_PASSWORD `
             -e "BUILD_METHOD=$buildMethod" `
             -e "PLATFORM=$platform" -e "ANDROID_EXPORT_TYPE=${{ inputs.android-export-type }}" `
-            -e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION -e CONTENT_BUILD_TARGET `
+            -e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION -e CONTENT_BUILD_TARGET -e CONTENT_STATE `
             -e "ADDR_METHOD=${{ steps.build-package.outputs.addressables-method || 'AddressableBuilder.Build' }}" `
             -e ANDROID_KEYSTORE_PASS -e ANDROID_KEY_PASS -e BUILD_NUMBER -e APP_VERSION -e BUILD_PROFILE `
             -w /project `

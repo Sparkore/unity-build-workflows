@@ -606,3 +606,131 @@ def test_the_script_is_python_3_8():
     import ast
     source = (REPO_ROOT / "scripts" / "content" / "publish_content.py").read_text(encoding="utf-8")
     ast.parse(source, feature_version=(3, 8))
+
+
+# ── fetch-baseline ───────────────────────────────────────────────────────────
+
+class BytesNet:
+    """Public storage: URL path -> bytes (JSON is encoded). Everything else is a 404."""
+
+    def __init__(self, files, fail=False):
+        self.files = files
+        self.fail = fail
+        self.urls = []
+
+    def __call__(self, request, timeout=None):
+        url = request.full_url
+        self.urls.append(url)
+        if self.fail:
+            raise urllib.error.URLError("unreachable")
+        path = urllib.parse.unquote(url.split("?path=", 1)[1] if "?path=" in url else url.split("cdn.example.com/", 1)[1])
+        if path not in self.files:
+            raise not_found(url)
+        body = self.files[path]
+        return FakeResponse(200, body if isinstance(body, bytes) else json.dumps(body).encode())
+
+
+def published(version="1.7", state=True, unity="6000.6.7f1", bundles=("a_1", "b_2")):
+    folder = f"{PROJECT}/{PLATFORM}/assets/{version}/"
+    files = [{"path": f"{PROJECT}/{PLATFORM}/bundles/{b}.bundle", "size": 3, "md5": ""} for b in bundles]
+    files.append({"path": folder + "catalog_assets.bin", "size": 1, "md5": ""})
+    out = {f"{PROJECT}/{PLATFORM}/bundles/{b}.bundle": b.encode() for b in bundles}
+    if state:
+        files.append({"path": folder + pc.STATE_FILE, "size": 5, "md5": ""})
+        out[folder + pc.STATE_FILE] = b"STATE"
+    out[folder + pc.ASSETS_REPORT_FILE] = {"kind": "assets", "version": version, "unityVersion": unity, "files": files}
+    return out
+
+
+def live(version="1.7", env="prod", schema=1, unity=""):
+    return {f"{PROJECT}/{PLATFORM}/live.json": {"schema": 4, "envs": [
+        {"id": env, "data": "0.0.1.1", "assets": [{"schema": schema, "version": version, "unityVersion": unity}]}]}}
+
+
+def fetch(tmp_path, net, baseline="live", targets=(R2,), extra=()):
+    out = tmp_path / "gh.txt"
+    argv = ["fetch-baseline", "--root", str(tmp_path / "ServerData"), "--project", PROJECT, "--platform", PLATFORM,
+            "--baseline", baseline, "--state-out", str(tmp_path / "base" / "state.bin"),
+            "--targets", json.dumps(list(targets)), "--github-output", str(out)] + list(extra)
+    code = pc.main(argv, opener=net)
+    lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    return code, lines
+
+
+def test_baseline_live_downloads_the_state_and_every_bundle(tmp_path):
+    code, out = fetch(tmp_path, BytesNet({**published(), **live()}))
+    assert code == 0 and out["version"] == "1.7"
+    assert (tmp_path / "base" / "state.bin").read_bytes() == b"STATE"
+    assert out["state"] == str(tmp_path / "base" / "state.bin")
+    bundles = tmp_path / "ServerData" / PROJECT / PLATFORM / "bundles"
+    assert sorted(p.name for p in bundles.iterdir()) == ["a_1.bundle", "b_2.bundle"]
+
+
+def test_baseline_explicit_version_skips_live_json(tmp_path):
+    net = BytesNet(published("1.3"))
+    code, out = fetch(tmp_path, net, baseline="1.3")
+    assert code == 0 and out["version"] == "1.3"
+    assert not any("live.json" in u for u in net.urls)
+
+
+def test_baseline_none_is_a_full_build(tmp_path):
+    net = BytesNet({})
+    code, out = fetch(tmp_path, net, baseline="none")
+    assert code == 0 and out == {"version": "", "state": ""} and net.urls == []
+
+
+def test_baseline_without_state_falls_back_to_a_full_build(tmp_path, capsys):
+    code, out = fetch(tmp_path, BytesNet({**published(state=False), **live()}))
+    assert code == 0 and out["version"] == ""
+    assert "has no addressables_content_state.bin" in capsys.readouterr().out
+    assert not (tmp_path / "ServerData").exists()
+
+
+def test_baseline_of_another_unity_version_falls_back(tmp_path):
+    code, out = fetch(tmp_path, BytesNet({**published(unity="6000.5.0f1"), **live()}),
+                      extra=["--unity-version", "6000.6.7f1"])
+    assert code == 0 and out["version"] == ""
+
+
+def test_baseline_live_without_the_environment_is_a_full_build(tmp_path):
+    code, out = fetch(tmp_path, BytesNet({**published(), **live(env="dev")}))
+    assert code == 0 and out["version"] == ""
+
+
+def test_baseline_live_reads_the_named_environment(tmp_path):
+    code, out = fetch(tmp_path, BytesNet({**published(), **live(env="dev")}), extra=["--env", "dev"])
+    assert out["version"] == "1.7"
+
+
+def test_baseline_reads_ccd_template_urls_and_the_next_storage(tmp_path):
+    class Net(BytesNet):
+        def __call__(self, request, timeout=None):
+            if "cdn.example.com" in request.full_url:
+                self.urls.append(request.full_url)
+                raise urllib.error.URLError("unreachable")
+            return super().__call__(request, timeout)
+    net = Net({**published(), **live()})
+    code, out = fetch(tmp_path, net, targets=(R2, CCD))
+    assert out["version"] == "1.7"
+    assert any(u.startswith("https://ccd.example/?path=") for u in net.urls)
+
+
+def test_a_bundle_already_on_disk_is_not_downloaded_again(tmp_path):
+    bundles = tmp_path / "ServerData" / PROJECT / PLATFORM / "bundles"
+    bundles.mkdir(parents=True)
+    (bundles / "a_1.bundle").write_bytes(b"a_1")
+    net = BytesNet({**published(), **live()})
+    fetch(tmp_path, net)
+    assert not any("a_1.bundle" in u for u in net.urls)
+
+
+def test_an_explicit_baseline_that_cannot_be_downloaded_fails(tmp_path):
+    with pytest.raises(ValueError):
+        pc.fetch_baseline([R2], PROJECT, PLATFORM, "1.9", tmp_path, tmp_path / "s.bin", opener=BytesNet({}))
+
+
+def test_a_listed_bundle_missing_on_the_storage_is_never_a_silent_partial_baseline(tmp_path):
+    files = {**published(), **live()}
+    del files[f"{PROJECT}/{PLATFORM}/bundles/b_2.bundle"]
+    code, out = fetch(tmp_path, BytesNet(files))
+    assert out["version"] == "" and not (tmp_path / "base" / "state.bin").exists()
