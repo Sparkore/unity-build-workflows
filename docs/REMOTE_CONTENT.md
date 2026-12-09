@@ -171,7 +171,9 @@ own, an update its baseline's), so later updates keep comparing with the bundles
 the apps embed.
 
 ```bash
-python3 scripts/content/publish_content.py fetch-baseline --root ServerData --project game --platform Android   --state-out ContentBaseline/addressables_content_state.bin [--baseline live|1.15|none] [--env prod]   [--asset-schema 1] [--unity-version 6000.6.7f1] [--targets '<json>'] [--github-output FILE]
+python3 scripts/content/publish_content.py fetch-baseline --root ServerData --project game --platform Android \
+  --state-out ContentBaseline/addressables_content_state.bin [--baseline live|1.15|none] [--env prod] \
+  [--asset-schema 1] [--unity-version 6000.6.7f1] [--targets '<json>'] [--github-output FILE]
 ```
 
 ### Templates
