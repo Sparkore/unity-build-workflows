@@ -1178,15 +1178,15 @@ jobs:
           # Remote Assets: an Addressables content update against a published version (its state and
           # bundles, public URLs only), so unchanged assets keep its bundles whatever OS built either.
           # The path is relative to the project, Unity's working directory on every lane.
-          if [[ "${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED}" != "true" && -n "${TARGETS}" && "${BASELINE:-live}" != "none" ]]; then
-            if [[ -z "${CPROJECT}" ]]; then
+          if [[ "${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED:-}" != "true" && -n "${TARGETS:-}" && "${BASELINE:-live}" != "none" ]]; then
+            if [[ -z "${CPROJECT:-}" ]]; then
               echo "::warning::Assets baseline needs content-project; building in full."
             else
               PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
               OUT="$(mktemp)"
               "${PY}" .toolkit/scripts/content/publish_content.py fetch-baseline \
                 --root "${PROJECT}/ServerData" --project "${CPROJECT}" --platform "${CONTENT_BUILD_TARGET}" \
-                --baseline "${BASELINE:-live}" --env "${BASELINE_ENV:-prod}" --unity-version "${UNITY_VER}" \
+                --baseline "${BASELINE:-live}" --env "${BASELINE_ENV:-prod}" --unity-version "${UNITY_VER:-}" \
                 --state-out "${PROJECT}/ContentBaseline/addressables_content_state.bin" \
                 --targets "${TARGETS}" --github-output "${OUT}"
               BASE_VERSION="$(sed -n 's/^version=//p' "${OUT}")"
