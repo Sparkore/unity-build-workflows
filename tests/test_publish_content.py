@@ -769,3 +769,17 @@ def test_baseline_latest_is_the_default(tmp_path):
             "--github-output", str(out)]
     assert pc.main(argv, opener=BytesNet(published_versions("1.1", "1.2"))) == 0
     assert "version=1.2" in out.read_text()
+
+
+def test_public_reads_send_a_user_agent_cdns_accept():
+    seen = []
+
+    class Net(BytesNet):
+        def __call__(self, request, timeout=None):
+            seen.append(request.get_header("User-agent"))
+            return super().__call__(request, timeout)
+
+    pc.read_public_bytes(f"https://cdn.example.com/{PROJECT}/x", opener=Net({}))
+    pc.read_public_json(f"https://cdn.example.com/{PROJECT}/y.json", opener=Net({}))
+    assert seen == [pc.PUBLIC_USER_AGENT, pc.PUBLIC_USER_AGENT]
+    assert not pc.PUBLIC_USER_AGENT.lower().startswith("python")

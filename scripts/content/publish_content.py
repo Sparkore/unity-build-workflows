@@ -387,10 +387,20 @@ def versioned(report, version, notes, commit_subject):
 
 # ── Asset schema check ───────────────────────────────────────────────────────
 
+# Cloudflare's Browser Integrity Check refuses urllib's default "Python-urllib/x.y" (error 1010, HTTP 403) on a custom
+# domain such as an R2 public bucket's, so public reads name this client instead.
+PUBLIC_USER_AGENT = "unity-build-workflows-content"
+
+
+def public_request(url):
+    """A GET request for a public storage URL, with a user agent CDNs accept."""
+    return urllib.request.Request(url, headers={"User-Agent": PUBLIC_USER_AGENT})
+
+
 def read_public_json(url, opener=None):
     """A JSON file from a public storage URL, or None when it does not exist (404)."""
     try:
-        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=60) as response:
+        with (opener or urllib.request.urlopen)(public_request(url), timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -686,7 +696,7 @@ def run_publish(args, opener=None):
 def read_public_bytes(url, opener=None):
     """A file from a public storage URL, or None when it does not exist (404)."""
     try:
-        with (opener or urllib.request.urlopen)(urllib.request.Request(url), timeout=300) as response:
+        with (opener or urllib.request.urlopen)(public_request(url), timeout=300) as response:
             return response.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
