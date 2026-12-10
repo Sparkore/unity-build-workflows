@@ -224,14 +224,15 @@ on:
       assets-baseline:
         description: |
           Assets: the published Assets version to build an Addressables content update against, so unchanged
-          assets keep its bundles whatever OS builds: live (what live.json serves in assets-baseline-env),
-          a version (1.15) or none (a full build). No baseline with a content state = a full build.
+          assets keep its bundles whatever OS builds: latest (the last version published of the project's
+          asset schema), live (what a legacy live.json serves in assets-baseline-env), a version (1.15) or none
+          (a full build). No baseline with a content state = a full build.
         required: false
-        default: 'live'
+        default: 'latest'
         type: string
 
       assets-baseline-env:
-        description: "Assets: the live.json environment whose Assets version is the baseline (assets-baseline: live)."
+        description: "Assets: the legacy live.json environment whose Assets version is the baseline (assets-baseline: live only)."
         required: false
         default: 'prod'
         type: string
@@ -1178,15 +1179,21 @@ jobs:
           # Remote Assets: an Addressables content update against a published version (its state and
           # bundles, public URLs only), so unchanged assets keep its bundles whatever OS built either.
           # The path is relative to the project, Unity's working directory on every lane.
-          if [[ "${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED:-}" != "true" && -n "${TARGETS:-}" && "${BASELINE:-live}" != "none" ]]; then
+          if [[ "${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED:-}" != "true" && -n "${TARGETS:-}" && "${BASELINE:-latest}" != "none" ]]; then
             if [[ -z "${CPROJECT:-}" ]]; then
               echo "::warning::Assets baseline needs content-project; building in full."
             else
               PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
               OUT="$(mktemp)"
+              # The project's asset schema (RemoteContentConfig.asset), so 'latest' never picks another schema's version.
+              SCHEMA_ARGS=()
+              SCHEMA_FILE="$(find "${PROJECT}/Assets" -name 'RemoteContentConfig.asset' -print -quit 2>/dev/null || true)"
+              SCHEMA="$([[ -z "${SCHEMA_FILE}" ]] || sed -n 's/^  assetSchema: *\([0-9][0-9]*\).*/\1/p' "${SCHEMA_FILE}" | head -n1)"
+              [[ -z "${SCHEMA}" ]] || SCHEMA_ARGS=(--asset-schema "${SCHEMA}")
               "${PY}" .toolkit/scripts/content/publish_content.py fetch-baseline \
                 --root "${PROJECT}/ServerData" --project "${CPROJECT}" --platform "${CONTENT_BUILD_TARGET}" \
-                --baseline "${BASELINE:-live}" --env "${BASELINE_ENV:-prod}" --unity-version "${UNITY_VER:-}" \
+                --baseline "${BASELINE:-latest}" --env "${BASELINE_ENV:-prod}" --unity-version "${UNITY_VER:-}" \
+                ${SCHEMA_ARGS[@]+"${SCHEMA_ARGS[@]}"} \
                 --state-out "${PROJECT}/ContentBaseline/addressables_content_state.bin" \
                 --targets "${TARGETS}" --github-output "${OUT}"
               BASE_VERSION="$(sed -n 's/^version=//p' "${OUT}")"

@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Changed
+
+- **`assets-baseline` defaults to `latest`**: the last Assets version published of the
+  project's asset schema (read from `RemoteContentConfig.asset`, passed as
+  `fetch-baseline --asset-schema`), found over the storages' public URLs. Games now
+  deliver content through Remote Config, so `live.json` is gone and `live` always fell
+  back to a full build. `live` stays for older games.
+
 ### Added
 
 - **Assets versions are Addressables content updates against a baseline** (any OS can

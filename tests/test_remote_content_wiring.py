@@ -410,7 +410,9 @@ def test_prepare_fetches_the_assets_baseline_for_remote_assets_only(build_job):
     run = prep["run"]
     assert "publish_content.py fetch-baseline" in run
     assert '"${CONTENT_MODE}" == "assets" && "${CONTENT_EMBED:-}" != "true"' in run
-    assert '"${BASELINE:-live}" != "none"' in run
+    assert '"${BASELINE:-latest}" != "none"' in run
+    assert '--baseline "${BASELINE:-latest}"' in run
+    assert "RemoteContentConfig.asset" in run and '--asset-schema "${SCHEMA}"' in run
     assert run.index('rm -rf "${PROJECT}/ServerData"') < run.index("fetch-baseline")
     assert "-contentState ContentBaseline/addressables_content_state.bin" in run
     assert "CONTENT_STATE=ContentBaseline/addressables_content_state.bin" in run

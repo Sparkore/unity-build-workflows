@@ -160,14 +160,15 @@ on:
       assets-baseline:
         description: |
           Assets: the published Assets version to build an Addressables content update against, so unchanged
-          assets keep its bundles whatever OS builds: live (what live.json serves in assets-baseline-env),
-          a version (1.15) or none (a full build). No baseline with a content state = a full build.
+          assets keep its bundles whatever OS builds: latest (the last version published of the project's
+          asset schema), live (what a legacy live.json serves in assets-baseline-env), a version (1.15) or none
+          (a full build). No baseline with a content state = a full build.
         required: false
-        default: 'live'
+        default: 'latest'
         type: string
 
       assets-baseline-env:
-        description: "Assets: the live.json environment whose Assets version is the baseline (assets-baseline: live)."
+        description: "Assets: the legacy live.json environment whose Assets version is the baseline (assets-baseline: live only)."
         required: false
         default: 'prod'
         type: string
