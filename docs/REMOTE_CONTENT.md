@@ -159,8 +159,8 @@ Addressables **content update** against a published Assets version, the baseline
 |---|---|---|
 | `content-targets` | `''` | the storage list (`CONTENT_TARGETS`); only `public_base_url` and `priority` are read. Empty = a full build |
 | `content-project` | `''` | the content project (`RemoteContentConfig` project) |
-| `assets-baseline` | `live` | `live` (the Assets version `live.json` serves in `assets-baseline-env`, highest asset schema), a version (`1.15`) or `none` |
-| `assets-baseline-env` | `prod` | the `live.json` environment for `live` |
+| `assets-baseline` | `latest` | `latest` (the last Assets version published of the project's asset schema, read from `RemoteContentConfig.asset`; versions have no gaps, so a short search finds it), `live` (legacy: the version a `live.json` serves in `assets-baseline-env`), a version (`1.15`) or `none` |
+| `assets-baseline-env` | `prod` | the `live.json` environment for `live` (legacy) |
 
 A full build is made, with a warning, when the baseline has no content state (a
 version published before this, so the first Assets version after an app build of a

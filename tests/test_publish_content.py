@@ -734,3 +734,38 @@ def test_a_listed_bundle_missing_on_the_storage_is_never_a_silent_partial_baseli
     del files[f"{PROJECT}/{PLATFORM}/bundles/b_2.bundle"]
     code, out = fetch(tmp_path, BytesNet(files))
     assert out["version"] == "" and not (tmp_path / "base" / "state.bin").exists()
+
+
+def published_versions(*versions, unity="6000.6.7f1"):
+    files = {}
+    for v in versions:
+        files.update(published(v, unity=unity))
+    return files
+
+
+def test_baseline_latest_takes_the_last_version_of_the_asset_schema(tmp_path):
+    net = BytesNet(published_versions(*(f"2.{n}" for n in range(1, 12)), "1.1", "1.2", "3.1"))
+    code, out = fetch(tmp_path, net, baseline="latest", extra=["--asset-schema", "2"])
+    assert code == 0 and out["version"] == "2.11"
+    assert not any("live.json" in u for u in net.urls)
+    assert sum("assets-build.json" in u for u in net.urls) < 11
+
+
+def test_baseline_latest_without_a_schema_takes_the_highest_one(tmp_path):
+    net = BytesNet(published_versions("1.1", "1.2", "2.1", "2.2", "2.3"))
+    code, out = fetch(tmp_path, net, baseline="latest")
+    assert code == 0 and out["version"] == "2.3"
+
+
+def test_baseline_latest_with_nothing_published_is_a_full_build(tmp_path):
+    code, out = fetch(tmp_path, BytesNet({}), baseline="latest", extra=["--asset-schema", "2"])
+    assert code == 0 and out == {"version": "", "state": ""}
+
+
+def test_baseline_latest_is_the_default(tmp_path):
+    out = tmp_path / "gh.txt"
+    argv = ["fetch-baseline", "--root", str(tmp_path / "ServerData"), "--project", PROJECT, "--platform", PLATFORM,
+            "--state-out", str(tmp_path / "base" / "state.bin"), "--targets", json.dumps([R2]),
+            "--github-output", str(out)]
+    assert pc.main(argv, opener=BytesNet(published_versions("1.1", "1.2"))) == 0
+    assert "version=1.2" in out.read_text()

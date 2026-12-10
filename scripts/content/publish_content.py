@@ -61,7 +61,7 @@ Exit code: 0 when every storage got every file, 1 otherwise. One storage
 failing does not stop the others.
 
 `fetch-baseline` runs before an Assets build: it downloads a published Assets
-version (by default the one live.json serves) with its
+version (by default the latest one of the asset schema) with its
 addressables_content_state.bin and every bundle it lists, over the storages'
 public URLs (no credentials). Unity then builds an Addressables content update
 against it (-contentState), so unchanged assets keep that version's bundles even
@@ -710,6 +710,35 @@ def live_assets_version(live, env, asset_schema=None, unity_version=""):
     return max(entries, key=lambda a: int(a.get("schema") or 0))["version"]
 
 
+def latest_assets_version(base, platform_root, asset_schema=None, opener=None):
+    """The latest Assets version published on one storage: of `asset_schema`, else of the highest asset schema; None
+    when there is none. Versions are numbered from 1 without gaps (see the module doc), so a galloping then binary
+    search over `{schema}.{n}/assets-build.json` finds the last one in a few requests."""
+    def exists(schema, n):
+        folder = f"{platform_root}/{ASSETS_DIR}/{schema}.{n}/"
+        return read_public_bytes(public_url(base, folder + ASSETS_REPORT_FILE), opener) is not None
+
+    def last(present):
+        if not present(1):
+            return 0
+        low, high = 1, 2
+        while present(high):
+            low, high = high, high * 2
+        while high - low > 1:
+            mid = (low + high) // 2
+            low, high = (mid, high) if present(mid) else (low, mid)
+        return low
+
+    schema = str(asset_schema) if asset_schema not in (None, "") else None
+    if schema is None:
+        top = last(lambda s: exists(s, 1))
+        if not top:
+            return None
+        schema = str(top)
+    n = last(lambda k: exists(schema, k))
+    return f"{schema}.{n}" if n else None
+
+
 def fetch_baseline(targets, project, platform, baseline, root, state_out, env="prod", asset_schema=None,
                    unity_version="", opener=None):
     """Downloads a baseline Assets version: its bundles into {root}/{project}/{platform}/bundles/ and its
@@ -725,14 +754,20 @@ def fetch_baseline(targets, project, platform, baseline, root, state_out, env="p
             continue
         try:
             version = baseline
-            if baseline == "live":
+            if baseline == "latest":
+                version = latest_assets_version(base, platform_root, asset_schema, opener)
+                if not version:
+                    warn(f"Assets baseline: {target['id']} has no Assets version"
+                         f"{f' of asset schema {asset_schema}' if asset_schema else ''} for {platform}; full build.")
+                    return None
+            elif baseline == "live":
                 live = read_public_json(public_url(base, f"{platform_root}/{LIVE_FILE}"), opener)
                 version = live_assets_version(live, env, asset_schema, unity_version)
                 if not version:
                     warn(f"Assets baseline: {target['id']} serves no Assets version in '{env}' for {platform}; full build.")
                     return None
             if not VERSION_PATTERN.match(version):
-                raise ValueError(f"assets-baseline '{version}' is not a version (live, none or e.g. 1.15)")
+                raise ValueError(f"assets-baseline '{version}' is not a version (latest, live, none or e.g. 1.15)")
             folder = f"{platform_root}/{ASSETS_DIR}/{version}/"
             report = read_public_json(public_url(base, folder + ASSETS_REPORT_FILE), opener)
             if report is None:
@@ -770,7 +805,7 @@ def fetch_baseline(targets, project, platform, baseline, root, state_out, env="p
             if isinstance(exc, ValueError) and "assets-baseline" in str(exc):
                 raise
             warn(f"Assets baseline: {target['id']} failed ({exc}); trying the next storage.")
-    if baseline == "live":
+    if baseline in ("latest", "live"):
         warn("Assets baseline: no storage could be read; full build.")
         return None
     raise ValueError(f"Assets baseline {baseline} could not be downloaded from any storage")
@@ -814,9 +849,11 @@ def main(argv=None, opener=None):
     fetch.add_argument("--root", required=True, help="the ServerData folder: bundles go to {project}/{platform}/bundles/")
     fetch.add_argument("--project", required=True)
     fetch.add_argument("--platform", required=True)
-    fetch.add_argument("--baseline", default="live", help="live (what live.json serves in --env), a version (1.15) or none")
+    fetch.add_argument("--baseline", default="latest",
+                       help="latest (the last published version of --asset-schema), live (what live.json serves in --env), "
+                            "a version (1.15) or none")
     fetch.add_argument("--env", default="prod", help="the live.json environment for --baseline live")
-    fetch.add_argument("--asset-schema", help="only this asset schema (default: the highest one live)")
+    fetch.add_argument("--asset-schema", help="only this asset schema (default: the highest one published, or live)")
     fetch.add_argument("--unity-version", default="", help="skip a baseline built with another Unity version")
     fetch.add_argument("--state-out", required=True, help=f"where to write its {STATE_FILE}")
     fetch.add_argument("--targets", help="storage list JSON (default: CONTENT_TARGETS)")
