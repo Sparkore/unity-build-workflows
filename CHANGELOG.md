@@ -10,6 +10,13 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Fixed
+
+- **Public storage reads name a user agent.** Cloudflare's Browser Integrity Check refused
+  urllib's default `Python-urllib/x.y` (error 1010, HTTP 403) on an R2 custom domain, so
+  the Assets baseline and the asset-schema check could not read R2 and relied on another
+  storage answering first.
+
 ### Changed
 
 - **`assets-baseline` defaults to `latest`**: the last Assets version published of the
