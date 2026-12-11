@@ -27,6 +27,11 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Added
 
+- **Environment-scoped Unity Build Profiles.** `UNITY_BUILD_PROFILES` selects
+  per-platform profiles in the selected GitHub Environment, with repository
+  fallback. A non-empty `build-profiles` input still wins, and unset values
+  keep the existing Player Settings behavior.
+
 - **Assets versions are Addressables content updates against a baseline** (any OS can
   build them). "Prepare remote content" runs the new `publish_content.py fetch-baseline`:
   the Assets version `live.json` serves (or `assets-baseline`), its bundles and its
