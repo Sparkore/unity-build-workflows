@@ -107,23 +107,33 @@ invalid file, an unknown environment or platform key, or a value that is not a
 thread ID is reported as an `::error::` annotation on the run and that entry is
 ignored — a notification setting never fails a build.
 
-**Repository variables override the file** without a commit — useful for a
+**Environment or repository variables override the file** without a commit — useful for a
 temporary redirect:
 
 | Variable | Scope |
 |---|---|
 | `DISCORD_THREAD_ID_<ENV>_<PLATFORM>` | One platform in one environment, e.g. `DISCORD_THREAD_ID_DEVELOPMENT_ANDROID` |
-| `DISCORD_THREAD_ID_<PLATFORM>` | One platform in every environment, e.g. `DISCORD_THREAD_ID_IOS` |
+| `DISCORD_THREAD_ID_<PLATFORM>` | One platform in the selected GitHub Environment, falling back to a repository value, e.g. `DISCORD_THREAD_ID_IOS` |
 | `DISCORD_THREAD_ID_<ENV>` | Default thread for one environment |
 | `DISCORD_THREAD_ID` | Default thread for everything (the original variable) |
 
 `<PLATFORM>` is `ANDROID`, `IOS`, `WEBGL`, `LINUX64`, `LINUXSERVER` or
 `WINDOWS64`; `<ENV>` is `DEVELOPMENT`, `STAGING` or `PRODUCTION`.
 
+Set `DISCORD_THREAD_ID_ANDROID` and `DISCORD_THREAD_ID_IOS` under **Settings >
+Environments > development / staging / production > Environment variables**.
+Each environment can route to different threads using the same two names.
+`resolve-config` already declares the selected environment and resolves these
+values before passing the routes to `notify-discord`; the notification job
+does not need another environment declaration or approval. Pull requests have
+no environment and read repository values only. Existing names such as
+`DISCORD_THREAD_ID_DEVELOPMENT_ANDROID` remain fallbacks when the generic name
+is unset. If both names are set, the generic platform name now wins.
+
 Lookup for one platform, first set wins:
 
-1. `DISCORD_THREAD_ID_<ENV>_<PLATFORM>`
-2. `DISCORD_THREAD_ID_<PLATFORM>`
+1. `DISCORD_THREAD_ID_<PLATFORM>` (environment value, then repository)
+2. `DISCORD_THREAD_ID_<ENV>_<PLATFORM>` (legacy fallback)
 3. file `threads.<env>.<Platform>`
 4. file `threads."*".<Platform>`
 5. the default thread: `DISCORD_THREAD_ID_<ENV>`, `DISCORD_THREAD_ID`,
