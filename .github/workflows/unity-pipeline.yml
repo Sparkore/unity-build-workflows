@@ -246,6 +246,8 @@ on:
           with the project's own Player Settings (the behaviour before this
           input existed). Applied by the toolkit's PlayerBuilder on the
           self-hosted native and Windows-docker lanes.
+          Empty uses UNITY_BUILD_PROFILES from the selected GitHub Environment
+          (or the repository fallback). An explicit mapping takes priority.
         required: false
         default: ''
         type: string
@@ -847,7 +849,7 @@ jobs:
           # table and the routing cannot disagree.
           RUNNER_SELECTION: ${{ steps.runners.outputs.runner-selection }}
           # Platform=Profile pairs; each row takes its own platform's profile.
-          BUILD_PROFILES: ${{ inputs.build-profiles || '' }}
+          BUILD_PROFILES: ${{ inputs.build-profiles || vars.UNITY_BUILD_PROFILES || '' }}
           SEL_ANDROID:     ${{ steps.flow.outputs.build-android }}
           SEL_WEBGL:       ${{ steps.flow.outputs.build-webgl }}
           SEL_LINUX64:     ${{ steps.flow.outputs.build-linux64 }}
