@@ -19,6 +19,11 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Changed
 
+- **Discord platform variables take priority over legacy environment names.**
+  Set `DISCORD_THREAD_ID_ANDROID` / `DISCORD_THREAD_ID_IOS` in each GitHub
+  Environment; the environment-scoped resolver passes the routes to Notify
+  Discord. Legacy `DISCORD_THREAD_ID_<ENV>_<PLATFORM>` names remain fallbacks.
+
 - **`assets-baseline` defaults to `latest`**: the last Assets version published of the
   project's asset schema (read from `RemoteContentConfig.asset`, passed as
   `fetch-baseline --asset-schema`), found over the storages' public URLs. Games now

@@ -193,6 +193,13 @@ variables, which would otherwise win.
 
 ### Stays at repository level
 
+Discord routes are resolved in `resolve-config`, which declares the selected
+environment. Set `DISCORD_THREAD_ID_ANDROID` and `DISCORD_THREAD_ID_IOS` per
+environment; they take priority over legacy `DISCORD_THREAD_ID_<ENV>_<PLATFORM>`
+variables. The resolved routes are passed to `notify-discord` as job outputs.
+Pull requests use repository values only. See
+[DISCORD_NOTIFICATIONS.md](DISCORD_NOTIFICATIONS.md).
+
 These are read before an environment is known, or by jobs that declare none:
 
 | Variable | Why |
@@ -200,7 +207,6 @@ These are read before an environment is known, or by jobs that declare none:
 | `BUILD_ENVIRONMENT_SECRETS` | decides whether there is an environment at all (`select-environment` reads it) |
 | `UNITY_VERSION` | validated in `resolve-config` too, but `ProjectVersion.txt` is the source of truth anyway |
 | `BUILD_DELIVERY`, `ARTIFACT_STORAGE` | passed by the pipeline to the reusable build workflow; a job that calls a reusable workflow cannot declare an environment |
-| `DISCORD_THREAD_ID*` | read by `notify-discord`, which declares no environment. Per-platform routing lives in `.github/discord.json` ([DISCORD_NOTIFICATIONS.md](DISCORD_NOTIFICATIONS.md)) |
 | `UNITY_LICENSE_VERSION`, `IDENTITY_DRIFT`, `POST_TEST_CHECK_RUN` | read by jobs without an environment |
 
 A value set for these in an environment is ignored. Keep them in
