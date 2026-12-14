@@ -132,7 +132,7 @@ def test_cli_failure_warns_and_exits_zero(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FIREBASE_APP_ID", "1:1:android:a")
     monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT_JSON", "{}")
     assert ucs.main(["--artifact", str(apk)]) == 0
-    assert "Firebase Crashlytics Admin" in capsys.readouterr().out
+    assert "Firebase Crash Symbol Uploader" in capsys.readouterr().out
 
 
 def test_rejects_paths_that_leave_the_temp_folder(tmp_path):

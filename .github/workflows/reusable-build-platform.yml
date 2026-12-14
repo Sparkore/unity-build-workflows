@@ -191,7 +191,7 @@ on:
         description: |
           Android: upload *.symbols.zip (written next to the APK/AAB by the build profile's Debug Symbols
           setting) to Firebase Crashlytics after delivery, on this runner. Needs FIREBASE_SERVICE_ACCOUNT_JSON
-          (role: Firebase Crashlytics Admin) and the FIREBASE_APP_ID_ANDROID variable. Never fails the build.
+          (role: Firebase Crash Symbol Uploader) and the FIREBASE_APP_ID_ANDROID variable. Never fails the build.
         required: false
         default: false
         type: boolean

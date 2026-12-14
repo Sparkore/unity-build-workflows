@@ -22,7 +22,7 @@ show addresses.
 Environment:
     FIREBASE_APP_ID                Firebase Android app id (1:123:android:abc).
     FIREBASE_SERVICE_ACCOUNT_JSON  Service account key JSON, role Firebase
-                                   Crashlytics Admin. Read from the env, written
+                                   Crash Symbol Uploader. Read from the env, written
                                    to a temp file, never printed or put on a
                                    command line.
     FIREBASE_TOOLS_VERSION         firebase-tools version for npx when
@@ -123,7 +123,7 @@ def upload(artifact):
     if not app_id:
         return None, "FIREBASE_APP_ID_ANDROID is not set: Crashlytics needs the Firebase Android app id (1:123:android:abc)."
     if not creds_json:
-        return None, "FIREBASE_SERVICE_ACCOUNT_JSON is not set: a service account with the Firebase Crashlytics Admin role uploads the symbols."
+        return None, "FIREBASE_SERVICE_ACCOUNT_JSON is not set: a service account with the Firebase Crash Symbol Uploader role uploads the symbols."
 
     zip_path = find_symbols_zip(artifact)
     if zip_path is None:
@@ -158,7 +158,7 @@ def upload(artifact):
         if proc.returncode != 0:
             return zip_path, (
                 f"Firebase CLI failed (exit {proc.returncode}). Check FIREBASE_APP_ID_ANDROID and that the "
-                f"service account has the Firebase Crashlytics Admin role. {output.strip()[-400:]}"
+                f"service account has the Firebase Crash Symbol Uploader role. {output.strip()[-400:]}"
             )
         print(f"Uploaded {zip_path.name} in {time.time() - started:.0f} s.")
         return zip_path, None

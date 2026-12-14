@@ -17,7 +17,7 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
   (`scripts/android/upload_crashlytics_symbols.py`, `firebase crashlytics:symbols:upload`),
   on the runner that built it: with firebase storage the build folder is never an
   artifact, so the symbols existed nowhere else. Uses `FIREBASE_SERVICE_ACCOUNT_JSON`
-  (role **Firebase Crashlytics Admin**) and `FIREBASE_APP_ID_ANDROID`; runs the Firebase
+  (role **Firebase Crash Symbol Uploader**) and `FIREBASE_APP_ID_ANDROID`; runs the Firebase
   CLI from PATH or through `npx firebase-tools@<FIREBASE_TOOLS_VERSION>`. Off by default,
   and never fails the build.
 

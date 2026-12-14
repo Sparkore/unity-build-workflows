@@ -129,7 +129,7 @@ on:
         description: |
           Android: upload the native symbols Unity wrote next to the APK/AAB (*.symbols.zip, from the
           build profile's Debug Symbols setting) to Firebase Crashlytics on the build runner, right after
-          delivery. Uses FIREBASE_SERVICE_ACCOUNT_JSON (role: Firebase Crashlytics Admin) and
+          delivery. Uses FIREBASE_SERVICE_ACCOUNT_JSON (role: Firebase Crash Symbol Uploader) and
           FIREBASE_APP_ID_ANDROID. Never fails the build.
         required: false
         default: false
