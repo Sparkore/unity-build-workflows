@@ -79,11 +79,12 @@ def build_result():
         "artifactUrl": artifact_url,
         "downloadUrl": env("DOWNLOAD_URL"),
         "directDownloadUrl": env("DIRECT_URL"),
+        "logMeasured": "true" if env("LOG_FOUND") == "true" else "false",
         # Android with crashlytics-symbols: the app's Crashlytics page and whether
         # this build's native symbols reached it ('' when the step did not run).
+        # Last, so the fields before them keep their places.
         "crashlyticsUrl": env("CRASHLYTICS_URL"),
         "symbolsUploaded": env("SYMBOLS_UPLOADED"),
-        "logMeasured": "true" if env("LOG_FOUND") == "true" else "false",
     }
 
 
