@@ -28,11 +28,18 @@ Environment:
     FIREBASE_TOOLS_VERSION         firebase-tools version for npx when
                                    `firebase` is not on PATH (default below).
 
+    ANDROID_PACKAGE_NAME           Application id, used for the console link when
+                                   the artifact is an AAB (an APK's own manifest
+                                   is read first).
+
 Outputs ($GITHUB_OUTPUT): symbols-uploaded (true|false), symbols-zip,
-symbols-size-mb. A line goes to $GITHUB_STEP_SUMMARY too.
+symbols-size-mb, crashlytics-url (the app's Crashlytics page in the Firebase
+console, for the build notification; empty when the project or package is
+unknown). A line goes to $GITHUB_STEP_SUMMARY too.
 """
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -41,6 +48,9 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from axml import AxmlError, parse_manifest_attributes  # noqa: E402
 
 DEFAULT_FIREBASE_TOOLS_VERSION = "15.39.0"
 UPLOAD_TIMEOUT_SECONDS = 1800
@@ -93,6 +103,32 @@ def find_symbols_zip(artifact):
     if artifact.exists() and artifact.stat().st_mtime - chosen.stat().st_mtime > STALE_SECONDS:
         return None
     return chosen
+
+
+def package_name(artifact):
+    """The application id: an APK's compiled manifest, else ANDROID_PACKAGE_NAME."""
+    artifact = Path(artifact)
+    if artifact.suffix.lower() == ".apk" and artifact.is_file():
+        try:
+            with zipfile.ZipFile(artifact) as zf:
+                package = str(parse_manifest_attributes(zf.read("AndroidManifest.xml")).get("package", ""))
+                if package:
+                    return package
+        except (OSError, KeyError, AxmlError, zipfile.BadZipFile):
+            pass
+    return env("ANDROID_PACKAGE_NAME")
+
+
+def crashlytics_url(artifact, creds_json):
+    """The app's Crashlytics issues page, or '' when the project or the package is unknown."""
+    try:
+        project = (json.loads(creds_json or "{}") or {}).get("project_id", "")
+    except ValueError:
+        project = ""
+    package = package_name(artifact)
+    if not project or not package:
+        return ""
+    return f"https://console.firebase.google.com/project/{project}/crashlytics/app/android:{package}/issues"
 
 
 def firebase_command(version):
@@ -179,10 +215,12 @@ def main(argv=None):
 
     zip_path, problem = upload(args.artifact)
     size_mb = f"{zip_path.stat().st_size / 1048576:.1f}" if zip_path and zip_path.exists() else ""
+    console = crashlytics_url(args.artifact, env("FIREBASE_SERVICE_ACCOUNT_JSON"))
     write_output(
         **{"symbols-uploaded": "false" if problem else "true",
            "symbols-zip": zip_path.name if zip_path else "",
-           "symbols-size-mb": size_mb})
+           "symbols-size-mb": size_mb,
+           "crashlytics-url": console})
     if problem:
         warn("Crashlytics symbols not uploaded", problem)
         write_summary(f"- Crashlytics symbols: **not uploaded**. {problem}")

@@ -19,7 +19,7 @@ Environment (all optional; empty means "not produced"):
   ARTIFACT_TYPE ARTIFACT_NAME ARTIFACT_SIZE_BYTES ARTIFACT_ID
   BUILD_DURATION UNITY_VERSION_USED
   ERROR_COUNT WARNING_COUNT FIRST_ERROR LOG_FOUND
-  DOWNLOAD_URL DIRECT_URL
+  DOWNLOAD_URL DIRECT_URL CRASHLYTICS_URL SYMBOLS_UPLOADED
   GITHUB_SERVER_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_OUTPUT
 
 Usage: write_build_result.py [--results-dir pipeline-results]
@@ -79,6 +79,10 @@ def build_result():
         "artifactUrl": artifact_url,
         "downloadUrl": env("DOWNLOAD_URL"),
         "directDownloadUrl": env("DIRECT_URL"),
+        # Android with crashlytics-symbols: the app's Crashlytics page and whether
+        # this build's native symbols reached it ('' when the step did not run).
+        "crashlyticsUrl": env("CRASHLYTICS_URL"),
+        "symbolsUploaded": env("SYMBOLS_UPLOADED"),
         "logMeasured": "true" if env("LOG_FOUND") == "true" else "false",
     }
 

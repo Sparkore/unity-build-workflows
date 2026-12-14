@@ -1997,6 +1997,8 @@ jobs:
           commit-author:       ${{ steps.ctx.outputs.commit-author }}
           build-duration:      ${{ steps.ctx.outputs.build-duration }}
           platform-diagnostics: ${{ steps.diag.outputs.platform-diagnostics }}
+          # Android with crashlytics-symbols: a Crashlytics link per platform.
+          platform-crashlytics: ${{ steps.diag.outputs.platform-crashlytics }}
           # The size the build itself measured. Discord used to re-derive it by
           # zipping a downloaded directory, which answers a different question
           # (how big is a zip of the artifact) and answers 0 when the directory

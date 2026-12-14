@@ -2055,6 +2055,7 @@ jobs:
           FIREBASE_APP_ID:               ${{ vars.FIREBASE_APP_ID_ANDROID }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           FIREBASE_TOOLS_VERSION:        ${{ vars.FIREBASE_TOOLS_VERSION || '15.39.0' }}
+          ANDROID_PACKAGE_NAME:          ${{ vars.ANDROID_PACKAGE_NAME }}
         run: |
           python3 .toolkit/scripts/android/upload_crashlytics_symbols.py --artifact "${ARTIFACT_PATH}"
 
@@ -2182,6 +2183,8 @@ jobs:
           LOG_FOUND:                   ${{ steps.unity-log.outputs.log-found }}
           DOWNLOAD_URL:                ${{ steps.publish.outputs.download-url }}
           DIRECT_URL:                  ${{ steps.publish.outputs.direct-url }}
+          CRASHLYTICS_URL:             ${{ steps.crashlytics-symbols.outputs.crashlytics-url }}
+          SYMBOLS_UPLOADED:            ${{ steps.crashlytics-symbols.outputs.symbols-uploaded }}
           # BUILD_DURATION comes from "Compute build duration" via GITHUB_ENV.
         run: |
           SCRIPT=.toolkit/scripts/build/write_build_result.py

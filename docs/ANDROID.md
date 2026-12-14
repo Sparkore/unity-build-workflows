@@ -113,6 +113,7 @@ its zip after delivery, on the runner that built it:
 | Needs | Where |
 |---|---|
 | `FIREBASE_SERVICE_ACCOUNT_JSON` with role **Firebase Crash Symbol Uploader** | secret (App Distribution uses the same account) |
+| `ANDROID_PACKAGE_NAME` | variable, optional: the Crashlytics link of the Discord message for an AAB build (an APK's package is read from its manifest) |
 | `FIREBASE_APP_ID_ANDROID` = `mobilesdk_app_id` of `google-services.json` | variable |
 | Node.js or the `firebase` CLI on the runner | the job runs `actions/setup-node`; `FIREBASE_TOOLS_VERSION` pins the npx version |
 

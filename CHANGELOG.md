@@ -19,7 +19,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
   artifact, so the symbols existed nowhere else. Uses `FIREBASE_SERVICE_ACCOUNT_JSON`
   (role **Firebase Crash Symbol Uploader**) and `FIREBASE_APP_ID_ANDROID`; runs the Firebase
   CLI from PATH or through `npx firebase-tools@<FIREBASE_TOOLS_VERSION>`. Off by default,
-  and never fails the build.
+  and never fails the build. The Discord build message gets a 🔥 Crashlytics field: the
+  app's Crashlytics page and whether this build's symbols were uploaded.
+- **Content release on Discord.** `publish-content.yml` takes the optional
+  `DISCORD_WEBHOOK_URL` secret and a `notify` job posts each release to the webhook's own
+  channel (not a thread): version, files, size and storages per platform, or the failed
+  jobs. New inputs `build-result`, `content`, `platforms`, `data-version`; new output
+  `details`. The consumer template runs it with `if: always()` so a failed build is posted
+  too (nothing is published then). Callers that pass none of this behave as before.
 
 ### Fixed
 

@@ -178,3 +178,37 @@ def test_upload_step_runs_after_delivery_and_never_fails_the_build():
     assert step["env"]["FIREBASE_SERVICE_ACCOUNT_JSON"] == "${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}"
     assert step["env"]["FIREBASE_APP_ID"] == "${{ vars.FIREBASE_APP_ID_ANDROID }}"
     assert "upload_crashlytics_symbols.py" in step["run"]
+
+
+# ── Crashlytics link for the build message ─────────────────────────────────
+
+def test_the_console_link_needs_a_project_and_a_package(tmp_path, monkeypatch):
+    creds = '{"project_id": "cart-rouge"}'
+    monkeypatch.setenv("ANDROID_PACKAGE_NAME", "com.example.game")
+    aab = tmp_path / "Game.aab"
+    aab.write_bytes(b"aab")
+    assert ucs.crashlytics_url(aab, creds) == (
+        "https://console.firebase.google.com/project/cart-rouge/crashlytics/app/android:com.example.game/issues")
+    assert ucs.crashlytics_url(aab, "{}") == ""
+    assert ucs.crashlytics_url(aab, "not json") == ""
+    monkeypatch.delenv("ANDROID_PACKAGE_NAME")
+    assert ucs.crashlytics_url(aab, creds) == ""
+
+
+def test_an_apk_names_its_own_package(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANDROID_PACKAGE_NAME", raising=False)
+    monkeypatch.setattr(ucs, "parse_manifest_attributes", lambda raw: {"package": "com.from.apk"})
+    apk = tmp_path / "Game.apk"
+    with zipfile.ZipFile(apk, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"\0")
+    assert ucs.package_name(apk) == "com.from.apk"
+
+
+def test_the_build_result_carries_the_link_to_discord():
+    rbp = yaml.safe_load((WORKFLOWS / "reusable-build-platform.yml").read_text(encoding="utf-8"))
+    writer = next(s for s in rbp["jobs"]["build"]["steps"] if s.get("id") == "set-outputs")
+    assert writer["env"]["CRASHLYTICS_URL"] == "${{ steps.crashlytics-symbols.outputs.crashlytics-url }}"
+    assert writer["env"]["SYMBOLS_UPLOADED"] == "${{ steps.crashlytics-symbols.outputs.symbols-uploaded }}"
+    pipeline = yaml.safe_load((WORKFLOWS / "unity-pipeline.yml").read_text(encoding="utf-8"))
+    post = next(s for s in pipeline["jobs"]["notify-discord"]["steps"] if s.get("name") == "Post build to Discord thread")
+    assert post["with"]["platform-crashlytics"] == "${{ steps.diag.outputs.platform-crashlytics }}"
