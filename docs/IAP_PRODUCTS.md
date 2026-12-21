@@ -38,6 +38,18 @@ One row per product. Other columns are ignored, and a row without an `Id` is ski
 | `Description` | en-US text, 1 to 45 characters |
 | `Active` | `TRUE` = on sale, `FALSE` = not on sale |
 
+### ExchangePackage CSV
+
+A CSV with a `PackageId` column is read as an ExchangePackage blueprint: every row whose `PaymentType` is `IAP` is a product, the others are ignored. The rules above apply to:
+
+| Product | Column |
+|---|---|
+| Store ID | `CostAssetId`, the full ID. It must start with `<app-id>.`, so a file for another app stops the run |
+| `Type` | `ProductType` |
+| `PriceUsd` | `CostAmount` |
+| `Name`, `Description` | `PackageName`, `PackageDescription` of the package's first row |
+| `Active` | Optional `Active` column of the package's first row. Without it, the product is on sale |
+
 Any mistake stops the run before a store is contacted.
 
 When the CSV is in a folder per data version, write `{version}` in `csv-path`. It is replaced by the `version` input, or by the `version-key` line (default `currentBlueprintVersion`) of `version-file`.

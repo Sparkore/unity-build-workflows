@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO_ROOT / 'scripts' / 'iap'))
 import sync_iap_products as iap  # noqa: E402
 
 APP = 'com.test.game'
+EXCHANGE = 'PackageId,PackageName,PackageDescription,AssetType,PayoutAssetId,PayoutAmount,PurchaseOptionIndex,PaymentType,CostAssetId,CostAmount,ProductType'
 HEADER = 'Id,Type,PriceUsd,Name,Description,Active,AssetType,PayoutAssetId,PayoutAmount,Chance\n'
 A = iap.Product('pack_a', APP + '.pack_a', Decimal('0.99'), 'Pack A', '80 Gems', True)
 
@@ -243,16 +244,36 @@ class AppleTests(StoreContract, unittest.TestCase):
 
 
 class CsvTests(unittest.TestCase):
-    def read(self, rows):
+    def read(self, rows, header=None):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'p.csv')
             with open(path, 'w', encoding='utf-8-sig') as f:
-                f.write(HEADER + rows)
+                f.write((header or HEADER) + rows)
             return iap.read_products(path, APP)
 
     def test_reads_products_and_skips_reward_rows(self):
         products, problems = self.read('pack_a,Consumable,0.99,Pack A,80 Gems,TRUE,Currency,gem,80,1\n,,,,,,Currency,gold,5,1\n')
         self.assertEqual(([A], []), (products, problems))
+
+    def test_reads_the_store_rows_of_an_exchange_package_csv(self):
+        products, problems = self.read(
+            'free,Free Gold,Ad,Currency,gold,5,0,Ads,shop_ad,0,\n'
+            'a,Pack A,80 Gems,Currency,gem,80,0,IAP,com.test.game.pack_a,0.99,Consumable\n'
+            ',,,Currency,gold,5,,,,,\n'
+            'two,Two ways,Gem or money,Currency,gold,5,0,Currency,gem,100,\n'
+            ',,,,,,1,IAP,com.test.game.pack_b,4.99,Consumable\n', EXCHANGE + '\n')
+        b = iap.Product('pack_b', APP + '.pack_b', Decimal('4.99'), 'Two ways', 'Gem or money', True)
+        self.assertEqual(([A, b], []), (products, problems))
+
+    def test_exchange_package_active_column(self):
+        products, problems = self.read('a,Pack A,80 Gems,,,,0,IAP,com.test.game.pack_a,0.99,Consumable,FALSE\n', EXCHANGE + ',Active\n')
+        self.assertEqual(([edit(A, active=False)], []), (products, problems))
+
+    def test_exchange_package_refuses_another_apps_or_missing_id(self):
+        _, problems = self.read(
+            'a,Pack A,80 Gems,,,,0,IAP,com.test.gamepad.pack_a,0.99,Consumable\n'
+            'b,Pack B,80 Gems,,,,0,IAP,,0.99,Consumable\n', EXCHANGE + '\n')
+        self.assertEqual(2, len(problems), problems)
 
     def test_reports_every_problem(self):
         _, problems = self.read('Bad-Id,Subscription,0,x,%s,maybe,,,,\nok,Consumable,1.999,Name,d,TRUE,,,,\nok,Consumable,NaN,Name,d,TRUE,,,,\n' % ('y' * 46))
