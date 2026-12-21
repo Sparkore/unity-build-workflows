@@ -60,10 +60,37 @@ def resolve_csv(path, version='', version_file='', version_key=''):
     return path.replace('{version}', version)
 
 
+def exchange_rows(rows, app_id):
+    """The rows of an ExchangePackage CSV that are paid with real money, as product rows.
+
+    A package is a block: its first row has the PackageId, the rows below it (no PackageId) are more rewards or purchase options.
+    CostAssetId is the full store id. One that is not of this app stays whole, which the Id check then refuses.
+    """
+    products, package = [], {}
+    for row in rows:
+        if (row.get('PackageId') or '').strip():
+            package = row
+        if (row.get('PaymentType') or '').strip() != 'IAP':
+            continue
+        store_id = (row.get('CostAssetId') or '').strip()
+        products.append({
+            'Id': store_id[len(app_id) + 1:] if store_id.startswith(app_id + '.') else store_id or '%s (no CostAssetId)' % package.get('PackageId'),
+            'Type': row.get('ProductType'),
+            'PriceUsd': row.get('CostAmount'),
+            'Name': package.get('PackageName'),
+            'Description': package.get('PackageDescription'),
+            'Active': (package.get('Active') or '').strip() or 'TRUE',
+        })
+    return products
+
+
 def read_products(path, app_id):
     """The products of the CSV and the problems that stop a sync. Rows without an Id are extra rewards of the product above."""
     with open(path, encoding='utf-8-sig', newline='') as f:
-        rows = list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        rows = list(reader)
+    if 'PackageId' in (reader.fieldnames or []):
+        rows = exchange_rows(rows, app_id)
 
     products, problems, seen = [], [], set()
     for row in rows:
@@ -85,7 +112,7 @@ def read_products(path, app_id):
         if pid in seen:
             bad('the Id is used twice')
         if not re.fullmatch(r'[a-z0-9][a-z0-9_]*', pid):
-            bad('the Id may only have a-z, 0-9 and _')
+            bad('the Id may only have a-z, 0-9 and _ (in an ExchangePackage CSV: CostAssetId must be %s.<id>)' % app_id)
         if len(store_id) > 100:
             bad('the store id is longer than 100 characters')
         if (row.get('Type') or '').strip() != 'Consumable':

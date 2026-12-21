@@ -12,6 +12,10 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Added
 
+- **`sync-iap-products` reads an ExchangePackage CSV.** When the CSV has a `PackageId` column, the
+  products are its `PaymentType` = `IAP` rows, with `CostAssetId` as the full store ID. A project
+  that sells through ExchangePackage no longer needs a second product list. Other CSVs are read as before.
+
 - **`ios-sync-firebase-devices` with an App Store profile.** A build whose
   `IOS_PROVISIONING_PROFILE_BASE64` is an App Store profile (installable on no device) now creates
   the ad-hoc profile `<name> AdHoc` with the same app id and certificate, keeps it up to date with
