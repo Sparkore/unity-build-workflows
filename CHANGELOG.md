@@ -49,6 +49,11 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Fixed
 
+- **Content registration with the hub.** `publish_content.py` now sends its own User-Agent on the
+  hub call, as it already did on public reads. Python's default one is refused by some proxies,
+  Cloudflare's Browser Integrity Check among them, with a 403. A refused registration now logs
+  the start of the hub's answer and shows in the job summary. It is still only a warning.
+
 - **`ios-sync-firebase-devices` signs with the regenerated profile.** The lane took the
   return value of `get_provisioning_profile` as the profile's path, but that value is the UUID (nil
   with `skip_install`). The profile was regenerated on Apple, then the step reported "a profile at
