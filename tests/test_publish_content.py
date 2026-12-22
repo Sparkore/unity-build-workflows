@@ -790,6 +790,18 @@ def test_public_reads_send_a_user_agent_cdns_accept():
     assert not pc.PUBLIC_USER_AGENT.lower().startswith("python")
 
 
+def test_the_hub_call_sends_the_user_agent_and_keeps_the_answer_of_a_refusal():
+    seen = []
+
+    def refuse(request, timeout=None):
+        seen.append(request.get_header("User-agent"))
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(b"error code: 1010"))
+
+    with pytest.raises(RuntimeError, match="hub answered 403 Forbidden: error code: 1010"):
+        pc.register_with_hub("https://hub.example/api", "t", {}, [], opener=refuse)
+    assert seen == [pc.PUBLIC_USER_AGENT]
+
+
 # ── Release notification details ─────────────────────────────────────────────
 
 def test_details_say_what_each_version_holds_and_where_it_went(tmp_path, monkeypatch):

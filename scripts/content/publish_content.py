@@ -407,7 +407,7 @@ def versioned(report, version, notes, commit_subject):
 # ── Asset schema check ───────────────────────────────────────────────────────
 
 # Cloudflare's Browser Integrity Check refuses urllib's default "Python-urllib/x.y" (error 1010, HTTP 403) on a custom
-# domain such as an R2 public bucket's, so public reads name this client instead.
+# domain such as an R2 public bucket's or a hub's, so public reads and the hub call name this client instead.
 PUBLIC_USER_AGENT = "unity-build-workflows-content"
 
 
@@ -567,10 +567,15 @@ def describe(report):
 def register_with_hub(url, token, report, results, opener=None):
     body = json.dumps({"report": report, "storages": results}).encode()
     request = urllib.request.Request(url, data=body, method="POST", headers={
-        "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    with (opener or urllib.request.urlopen)(request, timeout=60) as response:
-        if response.status >= 300:
-            raise RuntimeError(f"hub answered {response.status}")
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": PUBLIC_USER_AGENT})
+    try:
+        with (opener or urllib.request.urlopen)(request, timeout=60) as response:
+            if response.status >= 300:
+                raise RuntimeError(f"hub answered {response.status}")
+    except urllib.error.HTTPError as exc:
+        # The body tells a refusal of the hub (JSON) from one of the proxy in front of it ("error code: 1010").
+        answer = " ".join(exc.read(300).decode("utf-8", "replace").split())
+        raise RuntimeError(f"hub answered {exc.code} {exc.reason}: {answer}") from exc
 
 
 def parse_json_env(name, default):
@@ -690,14 +695,17 @@ def run_publish(args, opener=None):
 
         hub_url = args.hub_url or os.environ.get("HUB_CONTENT_REGISTER_URL", "")
         hub_token = os.environ.get(args.hub_token_env, "")
+        hub_problem = ""
         if hub_url and not args.dry_run:
             if not hub_token:
+                hub_problem = f"{args.hub_token_env} is empty"
                 warn(f"Hub url set but {args.hub_token_env} is empty: the version is not registered.")
             else:
                 try:
                     register_with_hub(hub_url, hub_token, uploaded_report, results, opener)
                     log("  registered with the hub")
                 except Exception as exc:  # the content is published; the hub finds it again with Sync
+                    hub_problem = str(exc)
                     warn(f"Hub registration failed: {exc}")
 
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -708,6 +716,9 @@ def run_publish(args, opener=None):
                              f"{notes or commit_subject}\n\n| Storage | Result |\n|---|---|\n")
                 for r in results:
                     handle.write(f"| {r['id']} | {'ok, ' + str(r.get('uploaded')) + ' uploaded' if r['ok'] else 'FAILED: ' + r.get('error', '')} |\n")
+                if hub_problem:
+                    handle.write("\n**Not registered with the hub.** It shows there after the hub's next storage scan. "
+                                 "See the warning in the log.\n")
                 handle.write("\nServe it from the hub: Content > Releases.\n\n")
 
         details.append({"kind": kind_of(report), "platform": report["platform"],
