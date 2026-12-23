@@ -7,6 +7,7 @@ Environment:
   DISCORD_WEBHOOK_URL   webhook of the build channel
   DISCORD_THREAD_ID     optional: the thread to use when a thread of its own cannot be made
   DISCORD_BOT_TOKEN     optional: a bot of the server (Create Public Threads, Send Messages in Threads, Read Message History)
+  DISCORD_QA_CHANNEL    optional, with the bot: ID of another channel for the threads. The bot makes its own webhook there (Manage Webhooks)
 
 Discord lets a webhook make threads in forum channels only. In a text channel the bot makes the thread, and forwards the message in
 which CI announced the build (found by --run-url); the webhook posts everything else. Without the bot the build is posted again.
@@ -14,7 +15,7 @@ which CI announced the build (found by --run-url); the webhook posts everything 
 The summary also goes to the run's page on GitHub (GITHUB_STEP_SUMMARY). No artifact and no cache is used.
 --dry-run prints the messages. Only the Python standard library is used.
 """
-import argparse, json, mimetypes, os, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+import argparse, base64, json, mimetypes, os, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
@@ -80,11 +81,21 @@ def send(method, url, payload=None, files=(), token=None):
     raise DiscordError(429, "still too many requests")
 
 
+def picture(user):
+    """The user's avatar as Discord takes it for a webhook, or None."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://cdn.discordapp.com/avatars/{user['id']}/{user['avatar']}.png?size=256", headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as answer:
+            return "data:image/png;base64," + base64.b64encode(answer.read()).decode()
+    except (KeyError, OSError):
+        return None
+
+
 class Thread:
     """Where the messages go. Opened with the first message."""
 
-    def __init__(self, webhook, token, fallback, dry):
-        self.webhook, self.token, self.fallback, self.dry, self.id = webhook, token, fallback, dry, None
+    def __init__(self, webhook, token, fallback, dry, channel=""):
+        self.webhook, self.token, self.fallback, self.dry, self.channel, self.id = webhook, token, fallback, dry, channel, None
+        self.build_channel, self.fallback_place = None, ""
 
     def open(self, name, first, run_url):
         name = cut(name, 100)
@@ -92,6 +103,13 @@ class Thread:
         if self.dry:
             print(f"### thread: {name}")
             return self.post(first)
+        if self.token and self.channel:
+            try:
+                self.move_to_channel()
+            except DiscordError as error:
+                print(f"::warning title=QA channel not used::The bot needs View Channel and Manage Webhooks in DISCORD_QA_CHANNEL. {error}")
+                if not self.webhook:
+                    raise
         if self.token:
             try:
                 return self.open_with_bot(name, first, run_url)
@@ -108,6 +126,17 @@ class Thread:
             self.id = self.fallback or None
             self.post(dict(first, content=f"## {name}"))
 
+    def move_to_channel(self):
+        """A webhook posts in its own channel only, so the QA channel gets one, with the bot's name and picture. The next runs use it again."""
+        me = send("GET", f"{API}/users/@me", token=self.token)
+        address = f"{API}/channels/{self.channel}/webhooks"
+        own = next((hook for hook in send("GET", address, token=self.token) if hook.get("token") and (hook.get("user") or {}).get("id") == me["id"]), None)
+        own = own or send("POST", address, {"name": me["username"], "avatar": picture(me)}, token=self.token)
+        if self.webhook:
+            self.build_channel = send("GET", self.webhook)["channel_id"]
+        self.webhook = f"{API}/webhooks/{own['id']}/{own['token']}"
+        self.fallback_place, self.fallback = self.fallback, ""   # that thread is in the build channel: searched, not posted to
+
     def open_with_bot(self, name, first, run_url):
         channel = send("GET", self.webhook)["channel_id"]
         is_forum = send("GET", f"{API}/channels/{channel}", token=self.token)["type"] in FORUMS
@@ -122,7 +151,7 @@ class Thread:
 
     def find_build_message(self, channel, run_url):
         """The message of CI about this build: the newest that links to the run."""
-        for place in filter(None, (self.fallback, channel)):
+        for place in filter(None, (self.fallback_place or self.fallback, self.build_channel, channel)):
             try:
                 for message in send("GET", f"{API}/channels/{place}/messages?limit=50", token=self.token):
                     if run_url and run_url in json.dumps(message.get("embeds", [])):
@@ -263,11 +292,12 @@ def main():
             file.write(step_summary(summary))
 
     webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    if not webhook and not args.dry_run:
+    token, channel = os.environ.get("DISCORD_BOT_TOKEN", "").strip(), os.environ.get("DISCORD_QA_CHANNEL", "").strip()
+    if not webhook and not (token and channel) and not args.dry_run:
         print("::notice::DISCORD_WEBHOOK_URL is not set: nothing posted")
         return 0
 
-    thread = Thread(webhook, os.environ.get("DISCORD_BOT_TOKEN", "").strip(), os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run)
+    thread = Thread(webhook, token, os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run, channel)
     name = f"{'✅' if suite['passed'] else '❌'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
     thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url)
     thread.post(summary)

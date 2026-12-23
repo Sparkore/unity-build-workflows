@@ -33,6 +33,7 @@ Set these at organization level (**Settings > Secrets and variables > Actions**)
 |---|---|---|
 | `SUBMODULE_SSH_KEY` | secret | reads the Core repository |
 | `DISCORD_BOT_TOKEN` | secret, optional | only when the build channel is not a forum, see below |
+| `DISCORD_QA_CHANNEL` | variable, optional | ID of the channel for the QA threads, needs the bot. Empty = the build channel |
 | `QA_DEVICES` | variable | adb serials, separated by commas. Empty = no QA |
 | `QA_RUNNER` | variable, optional | labels of the PC when they are not `["self-hosted","Windows"]` |
 
@@ -62,7 +63,9 @@ A webhook can make threads in a **forum** channel only.
 | Forum | a thread per build | a thread per build, CI's build message is forwarded into it |
 | Text | everything goes to the platform's thread (`threads` in `discord.json`) | a thread per build, CI's build message is forwarded into it |
 
-The bot: [discord.com/developers](https://discord.com/developers/applications) > New Application > Bot > Reset Token; invite it with View Channel, Create Public Threads, Send Messages, Send Messages in Threads and Read Message History, and turn on Message Content Intent (it finds CI's message by the link in it).
+The bot: [discord.com/developers](https://discord.com/developers/applications) > New Application > Bot > Reset Token; turn on Message Content Intent (it finds CI's message by the link in it) and invite it with `https://discord.com/oauth2/authorize?client_id=<application ID>&scope=bot&permissions=309774584832` (View Channel, Create Public Threads, Send Messages, Send Messages in Threads, Read Message History, Manage Webhooks). In a private channel add the bot to the channel as well: the build channel, and the QA channel when there is one.
+
+**QA channel:** with `DISCORD_QA_CHANNEL` the threads are made there, text or forum. The bot makes its own webhook in it, once, with its name and picture, and still forwards the build's message from the build channel.
 
 ## Release builds
 

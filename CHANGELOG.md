@@ -17,7 +17,7 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
   self-hosted PC (Core's `DebugModule/QA`), and posts to Discord: a thread per build, the
   summary, one message per test with pictures and log. No GitHub artifact, no cache. Template
   `consumer-13-qa.yml`, called by `consumer-10-build-development.yml` (new input `qa`; copy both).
-  Off until the `QA_DEVICES` variable is set. `scripts/qa/setup_qa.py` checks a project's set-up,
+  Off until the `QA_DEVICES` variable is set. `DISCORD_QA_CHANNEL` puts the threads in a channel of their own. `scripts/qa/setup_qa.py` checks a project's set-up,
   `scripts/qa/setup_emulators.ps1` lets a runner service start emulators. docs/QA.md. `fetch_submodules_ssh.sh` can now run
   any command with the submodule credentials.
 - **Tone and mentions on Discord.** Optional sections `voice`, `people` and `owners` in

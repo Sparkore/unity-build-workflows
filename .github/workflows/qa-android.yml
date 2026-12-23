@@ -175,6 +175,7 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_QA_CHANNEL: ${{ vars.DISCORD_QA_CHANNEL }}   # empty = the build channel
           VARIABLES: ${{ toJSON(vars) }}
           ENVIRONMENT: ${{ inputs.environment }}
           TITLE: ${{ inputs.title || inputs.environment }}

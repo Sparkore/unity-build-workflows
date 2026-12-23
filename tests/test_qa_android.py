@@ -115,6 +115,45 @@ class TestMessages:
         thread.open("Build 7", {"embeds": []}, "https://run/1")
         assert thread.id == "77" and sent[-1][2]["message_reference"] == {"type": 1, "message_id": "5", "channel_id": "123", "fail_if_not_exists": False}
 
+    @pytest.mark.parametrize("existing", [True, False])
+    def test_qa_channel_gets_a_webhook_of_the_bot_once(self, monkeypatch, existing):
+        sent, own = [], {"id": "40", "token": "own", "user": {"id": "1"}}
+
+        def send(method, url, payload=None, files=(), token=None):
+            sent.append((method, url, payload))
+            if url.endswith("/users/@me"):
+                return {"id": "1", "username": "Bot"}
+            if url.endswith("/channels/500/webhooks") and method == "GET":
+                return [{"id": "39", "token": "other", "user": {"id": "2"}}, *([own] if existing else [])]
+            if url.endswith("/channels/500/webhooks"):
+                return own
+            if url.endswith("messages?limit=50"):
+                return [{"id": "5", "embeds": [{"url": "https://run/1"}]}] if "/channels/9/" in url else []
+            return {"channel_id": "500" if "/webhooks/40/own" in url else "9", "type": 0, "id": "77"}
+
+        monkeypatch.setattr(results, "send", send)
+        thread = results.Thread("https://discord/webhook", "token", "123", False, "500")
+        thread.open("Build 7", {"embeds": []}, "https://run/1")
+        thread.post({"content": "x"})
+        assert sum(method == "POST" and url.endswith("/channels/500/webhooks") for method, url, _ in sent) == (0 if existing else 1)
+        assert any(method == "POST" and url.endswith("/channels/500/threads") for method, url, _ in sent)
+        assert any((payload or {}).get("message_reference", {}).get("channel_id") == "9" for _, _, payload in sent)
+        assert "/webhooks/40/own?" in sent[-1][1] and "thread_id=77" in sent[-1][1]
+
+    def test_closed_qa_channel_leaves_the_build_channel(self, monkeypatch):
+        sent = []
+
+        def send(method, url, payload=None, files=(), token=None):
+            sent.append((method, url))
+            if "/channels/500/" in url:
+                raise results.DiscordError(403, "Missing Access")
+            return [] if url.endswith("messages?limit=50") else {"channel_id": "9", "type": 0, "id": "77"}
+
+        monkeypatch.setattr(results, "send", send)
+        thread = results.Thread("https://discord/webhook", "token", "123", False, "500")
+        thread.open("Build 7", {"embeds": []}, "")
+        assert ("POST", f"{results.API}/channels/9/threads") in sent and thread.webhook == "https://discord/webhook"
+
 
 def test_firebase_release_is_found_by_build_number(monkeypatch):
     class Answer:

@@ -142,6 +142,10 @@ def check_github(repo, report, apply, devices):
         report.ok("secret DISCORD_BOT_TOKEN")
     else:
         report.note("no secret DISCORD_BOT_TOKEN: fine when the build channel is a forum; in a text channel every build shares one thread")
+    if "DISCORD_QA_CHANNEL" in variables:
+        report.ok("variable DISCORD_QA_CHANNEL")
+    else:
+        report.note(f"no variable DISCORD_QA_CHANNEL: the threads go to the build channel. Another channel: gh variable set DISCORD_QA_CHANNEL -R {repo} -b <channel ID>")
     if "FIREBASE_APP_ID_ANDROID" in variables:
         report.ok("variable FIREBASE_APP_ID_ANDROID")
     else:
