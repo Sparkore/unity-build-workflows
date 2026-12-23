@@ -33,7 +33,7 @@ on:
         default: 'development'
         type: string
       title:
-        description: What the Discord thread calls the build. Empty = the environment.
+        description: What the Discord thread calls the build. Empty = the name of the environment.
         required: false
         default: ''
         type: string

@@ -18,7 +18,8 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
   summary, one message per test with pictures and log. No GitHub artifact, no cache. Template
   `consumer-13-qa.yml`, called by `consumer-10-build-development.yml` (new input `qa`; copy both).
   Off until the `QA_DEVICES` variable is set. `scripts/qa/setup_qa.py` checks a project's set-up,
-  `scripts/qa/setup_emulators.ps1` lets a runner service start emulators. docs/QA.md.
+  `scripts/qa/setup_emulators.ps1` lets a runner service start emulators. docs/QA.md. `fetch_submodules_ssh.sh` can now run
+  any command with the submodule credentials.
 - **Tone and mentions on Discord.** Optional sections `voice`, `people` and `owners` in
   `.github/discord.json`: a line in the team's tone (vi, en or your own) on build and QA messages, and
   the people to call when a build or a test fails. Without them the messages are unchanged.
