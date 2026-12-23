@@ -115,6 +115,14 @@ class TestMessages:
         thread.open("Build 7", {"embeds": []}, "https://run/1")
         assert thread.id == "77" and sent[-1][2]["message_reference"] == {"type": 1, "message_id": "5", "channel_id": "123", "fail_if_not_exists": False}
 
+    def test_build_played_again_is_found_by_its_number(self, monkeypatch):
+        messages = [{"id": "3", "embeds": [{"value": "[#18](https://run/3)"}]}, {"id": "2", "embeds": [{"value": "[#7](https://run/2)"}]}, {"id": "1", "embeds": [{"value": "[#7](https://run/1)"}]}]
+        monkeypatch.setattr(results, "send", lambda *_, **__: messages)
+        thread = results.Thread("https://discord/webhook", "token", "123", False)
+        assert thread.find_build_message("9", "https://run/99", "7") == ("123", "2")
+        assert thread.find_build_message("9", "https://run/1", "7") == ("123", "1")
+        assert thread.find_build_message("9", "https://run/99", "8") == (None, None)
+
     @pytest.mark.parametrize("existing", [True, False])
     def test_qa_channel_gets_a_webhook_of_the_bot_once(self, monkeypatch, existing):
         sent, own = [], {"id": "40", "token": "own", "user": {"id": "1"}}

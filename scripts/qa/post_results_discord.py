@@ -97,7 +97,7 @@ class Thread:
         self.webhook, self.token, self.fallback, self.dry, self.channel, self.id = webhook, token, fallback, dry, channel, None
         self.build_channel, self.fallback_place = None, ""
 
-    def open(self, name, first, run_url):
+    def open(self, name, first, run_url, number=""):
         name = cut(name, 100)
         first.setdefault("allowed_mentions", {"parse": []})
         if self.dry:
@@ -112,7 +112,7 @@ class Thread:
                     raise
         if self.token:
             try:
-                return self.open_with_bot(name, first, run_url)
+                return self.open_with_bot(name, first, run_url, number)
             except DiscordError as error:
                 print(f"::warning::The bot could not open the thread, trying the webhook. {error}")
         try:
@@ -137,27 +137,30 @@ class Thread:
         self.webhook = f"{API}/webhooks/{own['id']}/{own['token']}"
         self.fallback_place, self.fallback = self.fallback, ""   # that thread is in the build channel: searched, not posted to
 
-    def open_with_bot(self, name, first, run_url):
+    def open_with_bot(self, name, first, run_url, number=""):
         channel = send("GET", self.webhook)["channel_id"]
         is_forum = send("GET", f"{API}/channels/{channel}", token=self.token)["type"] in FORUMS
         start = {"name": name, "auto_archive_duration": 10080}
         start.update({"message": first} if is_forum else {"type": 11})
         self.id = send("POST", f"{API}/channels/{channel}/threads", start, token=self.token)["id"]
-        place, message = self.find_build_message(channel, run_url)
+        place, message = self.find_build_message(channel, run_url, number)
         if message:
             send("POST", f"{API}/channels/{self.id}/messages", {"message_reference": {"type": 1, "message_id": message, "channel_id": place, "fail_if_not_exists": False}}, token=self.token)
         elif not is_forum:
             self.post(first)
 
-    def find_build_message(self, channel, run_url):
-        """The message of CI about this build: the newest that links to the run."""
-        for place in filter(None, (self.fallback_place or self.fallback, self.build_channel, channel)):
+    def find_build_message(self, channel, run_url, number=""):
+        """The message of CI about this build: the newest that links to the run, else (a build that is played again) the newest of run #number."""
+        found = []
+        for place in dict.fromkeys(filter(None, (self.fallback_place or self.fallback, self.build_channel, channel))):
             try:
-                for message in send("GET", f"{API}/channels/{place}/messages?limit=50", token=self.token):
-                    if run_url and run_url in json.dumps(message.get("embeds", [])):
-                        return place, message["id"]
+                found += [(place, message["id"], json.dumps(message.get("embeds", []))) for message in send("GET", f"{API}/channels/{place}/messages?limit=50", token=self.token)]
             except DiscordError as error:
                 print(f"The bot cannot read channel {place}: {error}")
+        for mark in filter(None, (run_url, number and f"[#{number}](")):
+            for place, message, text in found:
+                if mark in text:
+                    return place, message
         return None, None
 
     def address(self):
@@ -299,7 +302,7 @@ def main():
 
     thread = Thread(webhook, token, os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run, channel)
     name = f"{'✅' if suite['passed'] else '❌'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
-    thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url)
+    thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
     thread.post(summary)
     for plan in suite["plans"]:
         folder = args.results / plan["name"]
