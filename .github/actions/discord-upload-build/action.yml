@@ -295,6 +295,18 @@ inputs:
     required: false
     default: ''
 
+  voice-failed:
+    description: >
+      JSON {content, allowed_mentions} from scripts/common/discord_voice.py, put
+      above the embed of a failed or partial build. Empty = nothing.
+    required: false
+    default: ''
+
+  voice-ok:
+    description: The same for a successful build.
+    required: false
+    default: ''
+
   platform-thread-ids:
     description: |
       Per-platform thread routing, one `Platform=<snowflake>` per line
@@ -394,6 +406,8 @@ runs:
         INPUT_THREAD_ID:             ${{ inputs.thread-id }}
         INPUT_THREAD_NAME:           ${{ inputs.thread-name }}
         INPUT_PLATFORM_THREAD_IDS:   ${{ inputs.platform-thread-ids }}
+        INPUT_VOICE_FAILED:          ${{ inputs.voice-failed }}
+        INPUT_VOICE_OK:              ${{ inputs.voice-ok }}
         INPUT_PLANNED_PLATFORMS:     ${{ inputs.planned-platforms }}
         INPUT_ARTIFACT_DIR:          ${{ inputs.artifact-dir }}
         INPUT_THRESHOLD_MB:          ${{ inputs.attach-size-threshold-mb }}
@@ -1011,6 +1025,16 @@ runs:
                     break
 
         payload = {'embeds': [embed]}
+
+        # The team's line and the people to call, above the embed. Only these can be pinged.
+        voice_name = {'failure': 'INPUT_VOICE_FAILED', 'partial': 'INPUT_VOICE_FAILED', 'success': 'INPUT_VOICE_OK'}.get(status, '')
+        try:
+            voice = json.loads(os.environ.get(voice_name, '') or '{}')
+        except ValueError:
+            voice = {}
+        if isinstance(voice, dict) and voice.get('content'):
+            payload['content'] = str(voice['content'])[:1900]
+            payload['allowed_mentions'] = voice.get('allowed_mentions') or {'parse': []}
 
         # thread_name: inject only when thread_id absent (forum new-thread path)
         if thread_name and not thread_id:

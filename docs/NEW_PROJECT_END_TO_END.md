@@ -53,14 +53,15 @@ caller; if you need to override it, that is the `unity-version` dispatch input.
 ```bash
 mkdir -p .github/workflows
 BASE=https://raw.githubusercontent.com/Cuvara/unity-build-workflows/main/templates
-for f in 01-ci 09-build-diagnostics 10-build-development 11-build-release \
+for f in 01-ci 09-build-diagnostics 10-build-development 11-build-release 13-qa \
          20-release-android 21-release-ios 22-release-webgl \
          23-release-windows 24-release-linux; do
   curl -fsSL "${BASE}/consumer-${f}.yml" -o ".github/workflows/${f}.yml"
 done
 ```
 
-Keep only the release files for platforms you ship.
+Keep only the release files for platforms you ship. `10-build-development` calls
+`13-qa` (the QA bot, off until `QA_DEVICES` is set: [QA.md](QA.md)), so keep both.
 
 The template is ready as shipped. Two things in it must stay in step, and a
 mismatch is silent:

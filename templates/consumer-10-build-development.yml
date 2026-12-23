@@ -76,6 +76,13 @@ on:
         type: choice
         options: ['auto', 'true', 'false']
 
+      qa:
+        description: "QUALITY · QA bot on the finished Android build, results in Discord (auto = smoke, staging: full). Off without the QA_DEVICES variable"
+        required: false
+        default: 'auto'
+        type: choice
+        options: ['auto', 'smoke', 'full', 'none']
+
       define-symbols:
         description: "UNITY · Extra scripting define symbols (';' or ',' separated)"
         required: false
@@ -151,6 +158,18 @@ jobs:
       runner-type: ${{ inputs.runner-type != 'auto' && inputs.runner-type || '' }}
       build-engine: ${{ inputs.build-engine != 'auto' && inputs.build-engine || '' }}
       runner-labels: ${{ inputs.runner-labels }}
+
+  # The QA bot plays the finished Android build (13-qa.yml). It cannot change the build; red here means that a test failed.
+  qa:
+    name: QA
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && vars.QA_DEVICES != '' && contains(fromJSON('["All","Android"]'), inputs.platform) && inputs.qa != 'none' }}
+    uses: ./.github/workflows/13-qa.yml
+    secrets: inherit
+    with:
+      suite: ${{ inputs.qa != 'auto' && inputs.qa || (inputs.environment == 'staging' && 'full' || 'smoke') }}
+      build-number: ${{ github.run_number }}
+      environment: ${{ inputs.environment }}
 
   # Remote content: the Assets every player of this run embeds, published as one Assets version
   # ({assetSchema}.{n}, one number for every platform) so the hub can serve them. Runs only when

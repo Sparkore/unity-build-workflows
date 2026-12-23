@@ -1,0 +1,182 @@
+"""The QA job: tone and mentions, the Discord messages, the set-up check and the wiring of the workflow."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "scripts/common"), str(ROOT / "scripts/qa")]
+import discord_voice  # noqa: E402
+import fetch_firebase_build  # noqa: E402
+import post_results_discord as results  # noqa: E402
+import setup_qa  # noqa: E402
+
+DEV, ROLE = "100000000000000001", "100000000000000002"
+CONFIG = {
+    "voice": {"style": "fun", "language": "vi"},
+    "people": {"Dev": DEV, "designers": f"role:{ROLE}", "broken": "not an id"},
+    "owners": {"boss": ["designers"], "build": ["dev"], "*": ["dev", "broken", "nobody"]},
+}
+
+
+def suite(*cases, problems=(), devices=1):
+    plan = {"name": "plan", "device": "Phone", "problems": list(problems), "cases": [dict({"id": name, "result": result, "log": ["step"]}, **more) for name, result, more in cases]}
+    return {"suite": "smoke", "passed": not problems and all(case[1] == "Pass" for case in cases), "seconds": 61, "devices": [{"serial": "1", "name": "Phone"}] * devices, "problems": [], "plans": [plan]}
+
+
+class TestVoice:
+    def test_without_a_section_nothing_is_said_and_nobody_is_called(self, tmp_path):
+        for voice in (discord_voice.Voice(), discord_voice.Voice.load(tmp_path / "missing.json"), discord_voice.Voice({"voice": "x", "people": [], "owners": 3})):
+            assert voice.line("fail") == "" and voice.who(["boss"], ["dev"]) == []
+
+    def test_broken_file_is_plain(self, tmp_path):
+        (tmp_path / "discord.json").write_text("{", encoding="utf-8")
+        assert discord_voice.Voice.load(tmp_path / "discord.json").line("fail") == ""
+
+    @pytest.mark.parametrize("language", ["vi", "en"])
+    def test_every_event_has_lines(self, language):
+        assert set(discord_voice.LINES[language]) == {"pass", "fail", "crash", "timeout", "no_device", "build_failed", "build_ok"}
+
+    def test_own_lines_replace_the_built_in_ones(self):
+        voice = discord_voice.Voice({"voice": {"style": "fun", "lines": {"pass": ["ours"]}}})
+        assert voice.line("pass", 1) == "ours" and voice.line("fail", 7) == voice.line("fail", 7) != ""
+
+    def test_owner_of_the_test_and_the_author_are_called_once(self):
+        voice = discord_voice.Voice(CONFIG)
+        assert voice.who(["boss"]) == [f"role:{ROLE}"]
+        assert voice.who(["boss", "other"], ["DEV", "stranger", ""]) == [DEV, f"role:{ROLE}"]
+
+    def test_command_calls_people_for_a_failed_build_only(self, tmp_path):
+        (tmp_path / "d.json").write_text(json.dumps(CONFIG), encoding="utf-8")
+        said = {event: json.loads(subprocess.run([sys.executable, str(ROOT / "scripts/common/discord_voice.py"), "--config", str(tmp_path / "d.json"), "--event", event],
+                                                 capture_output=True, check=True).stdout) for event in ("build_failed", "build_ok")}
+        assert f"<@{DEV}>" in said["build_failed"]["content"] and said["build_failed"]["allowed_mentions"]["users"] == [DEV]
+        assert "<@" not in said["build_ok"]["content"]
+
+
+class TestMessages:
+    @pytest.mark.parametrize("given, event", [
+        (suite(("a", "Pass", {})), "pass"),
+        (suite(("a", "Fail", {})), "fail"),
+        (suite(("a", "Died", {})), "crash"),
+        (suite(("a", "Pass", {}), problems=["Launch 0: the game died"]), "crash"),
+        (suite(("a", "Timeout", {})), "timeout"),
+        (suite(problems=["Not run: no device was ready"], devices=0), "no_device"),
+    ])
+    def test_event(self, given, event):
+        assert results.event_of(given) == event
+
+    def test_summary_calls_the_owner_of_what_failed(self):
+        message = results.summary_message(suite(("boss", "Fail", {"message": "no boss"}), ("home", "Pass", {})), "https://run", discord_voice.Voice(CONFIG))
+        assert f"<@&{ROLE}>" in message["content"] and message["allowed_mentions"] == {"parse": [], "users": [], "roles": [ROLE]}
+        assert "no boss" in message["embeds"][0]["description"] and "1/2" in message["embeds"][0]["title"]
+
+    def test_a_pass_calls_nobody(self):
+        message = results.summary_message(suite(("home", "Pass", {})), "", discord_voice.Voice(CONFIG), ["dev"])
+        assert "<@" not in message["content"] and message["allowed_mentions"]["users"] == []
+
+    def test_pictures_go_on_in_further_messages(self, tmp_path):
+        names = [f"{i:02}.jpg" for i in range(14)]
+        for name in names:
+            (tmp_path / name).write_bytes(b"x")
+        given = suite(("home", "Pass", {"screenshots": [*names, names[0], "gone.jpg"]}))["plans"][0]
+        messages = list(results.case_messages(given, given["cases"][0], tmp_path))
+        assert [len(files) for _, files in messages] == [10, 5]
+
+    def test_text_channel_falls_back_to_the_known_thread(self, monkeypatch):
+        sent = []
+
+        def send(method, url, payload=None, files=(), token=None):
+            sent.append((url, payload))
+            if "thread_name" in payload:
+                raise results.DiscordError(400, "Webhooks can only create threads in forum channels")
+            return {}
+
+        monkeypatch.setattr(results, "send", send)
+        thread = results.Thread("https://discord/webhook?x=1", "", "123", False)
+        thread.open("Build 7", {"embeds": []}, "")
+        assert "thread_id=123" in sent[-1][0] and sent[-1][1]["content"] == "## Build 7"
+        assert all(payload["allowed_mentions"] == {"parse": []} for _, payload in sent)
+
+    def test_bot_makes_the_thread_and_forwards_the_build(self, monkeypatch):
+        sent = []
+
+        def send(method, url, payload=None, files=(), token=None):
+            sent.append((method, url, payload))
+            if url.endswith("messages?limit=50"):
+                return [{"id": "5", "embeds": [{"url": "https://run/1"}]}] if "/channels/123/" in url else []
+            return {"channel_id": "9", "type": 0, "id": "77"}
+
+        monkeypatch.setattr(results, "send", send)
+        thread = results.Thread("https://discord/webhook", "token", "123", False)
+        thread.open("Build 7", {"embeds": []}, "https://run/1")
+        assert thread.id == "77" and sent[-1][2]["message_reference"] == {"type": 1, "message_id": "5", "channel_id": "123", "fail_if_not_exists": False}
+
+
+def test_firebase_release_is_found_by_build_number(monkeypatch):
+    class Answer:
+        def __init__(self, data): self.data = data
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def read(self, *_): return json.dumps(self.data).encode()
+
+    pages = {"": {"releases": [{"buildVersion": "9"}], "nextPageToken": "n"}, "n": {"releases": [{"buildVersion": "7"}]}}
+    monkeypatch.setattr(fetch_firebase_build.urllib.request, "urlopen", lambda request, timeout: Answer(pages["n" if "pageToken=n" in request.full_url else ""]))
+    assert fetch_firebase_build.find_release("t", "1:2:android:3", "7")["buildVersion"] == "7"
+    assert fetch_firebase_build.find_release("t", "1:2:android:3", "")["buildVersion"] == "9"
+    with pytest.raises(SystemExit):
+        fetch_firebase_build.find_release("t", "1:2:android:3", "8")
+
+
+class TestSetup:
+    def project(self, root):
+        (root / "Game/ProjectSettings").mkdir(parents=True)
+        (root / "Game/ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 6000.0.26f1")
+        (root / ".gitmodules").write_text('[submodule "x"]\n\tpath = Game/Packages/com.gdk.core\n\turl = git@github.com:o/r.git\n')
+        (root / "Game/Packages/com.gdk.core/DebugModule/QA/Tools~").mkdir(parents=True)
+        (root / "Game/Packages/com.gdk.core/DebugModule/QA/Tools~/qa.py").write_text("")
+        (root / "Game/qa.json").write_text('{"package": "com.a.b", "suites": {"smoke": [{}], "full": [{}]}}')
+
+    def test_apply_writes_the_workflow_for_the_project_folder(self, tmp_path, capsys):
+        self.project(tmp_path)
+        report = setup_qa.Report()
+        setup_qa.check_files(tmp_path, report, apply=True)
+        written = yaml.safe_load((tmp_path / ".github/workflows/13-qa.yml").read_text(encoding="utf-8"))
+        assert written["jobs"]["qa"]["with"]["project-path"] == "Game"
+        assert report.missing == 1 and "the job `qa` in the build workflow" in capsys.readouterr().out
+
+    def test_an_existing_file_is_never_replaced(self, tmp_path):
+        self.project(tmp_path)
+        (tmp_path / ".github/workflows").mkdir(parents=True)
+        (tmp_path / ".github/workflows/13-qa.yml").write_text("name: mine\n")
+        setup_qa.check_files(tmp_path, setup_qa.Report(), apply=True)
+        assert (tmp_path / ".github/workflows/13-qa.yml").read_text() == "name: mine\n"
+
+
+class TestWiring:
+    def load(self, path):
+        return yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+
+    def test_template_gives_every_secret_and_known_inputs(self):
+        called = self.load(".github/workflows/qa-android.yml")[True]["workflow_call"]
+        job = self.load("templates/consumer-13-qa.yml")["jobs"]["qa"]
+        assert set(job["secrets"]) == set(called["secrets"]) and set(job["with"]) <= set(called["inputs"])
+        assert job["uses"].endswith("@" + job["with"]["toolkit-ref"])
+
+    def test_no_artifact_and_no_cache(self):
+        text = (ROOT / ".github/workflows/qa-android.yml").read_text(encoding="utf-8")
+        assert "upload-artifact" not in text and "download-artifact" not in text and "actions/cache" not in text
+
+    def test_build_template_passes_what_the_qa_template_takes(self):
+        job = self.load("templates/consumer-10-build-development.yml")["jobs"]["qa"]
+        assert set(job["with"]) <= set(self.load("templates/consumer-13-qa.yml")[True]["workflow_call"]["inputs"])
+
+    def test_example_config_is_valid(self):
+        voice = discord_voice.Voice.load(ROOT / "templates/discord.example.json")
+        assert voice.is_fun and voice.who(["test-id", "build"])
+
+    def test_emulator_script_is_ascii(self):
+        assert (ROOT / "scripts/qa/setup_emulators.ps1").read_text(encoding="utf-8").isascii()

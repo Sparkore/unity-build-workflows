@@ -10,5 +10,18 @@
     "production": {
       "default": "100000000000000004"
     }
+  },
+  "voice": {
+    "style": "fun",
+    "language": "en"
+  },
+  "people": {
+    "github-login": "100000000000000005",
+    "designers": "role:100000000000000006"
+  },
+  "owners": {
+    "build": ["github-login"],
+    "test-id": ["designers"],
+    "*": ["github-login"]
   }
 }

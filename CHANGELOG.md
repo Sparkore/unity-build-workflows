@@ -12,6 +12,17 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ### Added
 
+- **QA bot after a build (Android).** `qa-android.yml` takes the APK from Firebase App
+  Distribution, plays a suite of the project's `qa.json` on the emulators and phones of a
+  self-hosted PC (Core's `DebugModule/QA`), and posts to Discord: a thread per build, the
+  summary, one message per test with pictures and log. No GitHub artifact, no cache. Template
+  `consumer-13-qa.yml`, called by `consumer-10-build-development.yml` (new input `qa`; copy both).
+  Off until the `QA_DEVICES` variable is set. `scripts/qa/setup_qa.py` checks a project's set-up,
+  `scripts/qa/setup_emulators.ps1` lets a runner service start emulators. docs/QA.md.
+- **Tone and mentions on Discord.** Optional sections `voice`, `people` and `owners` in
+  `.github/discord.json`: a line in the team's tone (vi, en or your own) on build and QA messages, and
+  the people to call when a build or a test fails. Without them the messages are unchanged.
+
 - **`sync-iap-products` reads an ExchangePackage CSV.** When the CSV has a `PackageId` column, the
   products are its `PaymentType` = `IAP` rows, with `CostAssetId` as the full store ID. A project
   that sells through ExchangePackage no longer needs a second product list. Other CSVs are read as before.

@@ -584,6 +584,8 @@ jobs:
       # ── Discord routing (read by notify-discord) ─────────────────────────────
       discord-thread-id:           ${{ steps.discord.outputs.thread-id }}
       discord-platform-thread-ids: ${{ steps.discord.outputs.platform-thread-ids }}
+      discord-voice-failed:        ${{ steps.voice.outputs.failed }}
+      discord-voice-ok:            ${{ steps.voice.outputs.ok }}
     steps:
       - name: Checkout (shallow — only needs ProjectVersion.txt)
         uses: actions/checkout@v4
@@ -816,6 +818,21 @@ jobs:
             | python3 .toolkit/scripts/common/resolve_discord_threads.py \
                 --environment "${BUILD_ENVIRONMENT}" --config "${CONFIG_FILE}" \
                 >> "$GITHUB_OUTPUT"
+
+      # The team's tone and who is called when a build fails, from the same file.
+      # Nothing without a `voice` / `owners` section: the message is then as before.
+      - name: Resolve Discord voice
+        id: voice
+        continue-on-error: true
+        shell: bash
+        env:
+          CONFIG_FILE: ${{ vars.DISCORD_CONFIG_FILE || '.github/discord.json' }}
+          LOGIN:       ${{ github.actor }}
+        run: |
+          set -Eeuo pipefail
+          voice() { python3 .toolkit/scripts/common/discord_voice.py --config "$CONFIG_FILE" --event "$1" --login "$LOGIN" --seed "$GITHUB_RUN_NUMBER"; }
+          echo "failed=$(voice build_failed)" >> "$GITHUB_OUTPUT"
+          echo "ok=$(voice build_ok)" >> "$GITHUB_OUTPUT"
 
       - name: Select runners
         id: runners
@@ -2041,6 +2058,8 @@ jobs:
           # if that step failed.
           thread-id:           ${{ needs.resolve-config.outputs.discord-thread-id || vars.DISCORD_THREAD_ID }}
           platform-thread-ids: ${{ needs.resolve-config.outputs.discord-platform-thread-ids }}
+          voice-failed:        ${{ needs.resolve-config.outputs.discord-voice-failed }}
+          voice-ok:            ${{ needs.resolve-config.outputs.discord-voice-ok }}
           # Routed even when the quality gate stopped them before they built.
           planned-platforms:   ${{ needs.resolve-config.outputs.planned-platforms }}
           artifact-dir:        ./artifacts
