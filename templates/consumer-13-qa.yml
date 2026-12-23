@@ -1,0 +1,68 @@
+# ────────────────────────────────────────────────────────────────────────────
+# 13-qa.yml — QA / Android
+#
+# The QA bot plays an Android build that CI delivered to Firebase and posts the
+# results to Discord. Called by 10-build-development.yml after a build; by hand
+# it plays any delivered build again.
+#
+# Off while the QA_DEVICES variable is empty. Suites: qa.json in the Unity
+# project's folder. Set-up: docs/QA.md of the toolkit, or let
+# scripts/qa/setup_qa.py check it.
+# ────────────────────────────────────────────────────────────────────────────
+
+name: QA / Android
+run-name: "QA · ${{ inputs.suite }} · ${{ inputs.build-number || 'newest build' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "QUALITY · Which tests (qa.json)"
+        type: choice
+        default: 'smoke'
+        options: ['smoke', 'full']
+      build-number:
+        description: "GENERAL · Build number in Firebase (blank = the newest). It must have the bot: a development or staging build"
+        type: string
+        default: ''
+      environment:
+        description: "GENERAL · Environment of the build"
+        type: choice
+        default: 'development'
+        options: ['development', 'staging', 'production']
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        default: 'smoke'
+      build-number:
+        type: string
+        default: ''
+      environment:
+        type: string
+        default: 'development'
+      title:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    name: Android
+    uses: Sparkore/unity-build-workflows/.github/workflows/qa-android.yml@v9
+    secrets:
+      SUBMODULE_SSH_KEY: ${{ secrets.SUBMODULE_SSH_KEY }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+    with:
+      toolkit-ref: 'v9'   # same ref as `uses:` above
+      project-path: '.'   # folder of the Unity project
+      devices: ${{ vars.QA_DEVICES }}
+      runner-labels: ${{ vars.QA_RUNNER || '["self-hosted","Windows"]' }}
+      suite: ${{ inputs.suite }}
+      build-number: ${{ inputs.build-number }}
+      environment: ${{ inputs.environment }}
+      title: ${{ inputs.title }}

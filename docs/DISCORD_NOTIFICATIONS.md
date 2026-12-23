@@ -74,6 +74,38 @@ The `discord-upload-build` action receives it as the `thread-id` input (Notify D
 
 The action validates the thread ID as a 17–20 digit numeric string (Discord snowflake format). A malformed value produces a `::warning::` annotation and the message falls back to the channel root — the pipeline is never affected.
 
+### Tone and mentions (`voice`, `people`, `owners`)
+
+Build messages and the QA bot ([QA.md](QA.md)) can say a short line in the
+team's tone and call the people who should look. Both are optional sections of
+`.github/discord.json`; without them the messages are as before.
+
+```json
+{
+  "voice":  { "style": "fun", "language": "vi", "lines": { "pass": ["our own line"] } },
+  "people": { "github-login": "100000000000000005", "designers": "role:100000000000000006" },
+  "owners": { "build": ["github-login"], "bosses": ["designers"], "*": ["github-login"] },
+  "rules":  [ { "match": "blueprint|\\.csv", "who": ["designers"] } ]
+}
+```
+
+- `voice.style`: `fun` or `plain` (default). `language`: `vi` or `en`. `lines`
+  replaces the built-in lines of an event: `pass`, `fail`, `crash`, `timeout`,
+  `suspect`, `no_device`, `build_ok`, `build_failed`.
+- `people`: a name to a Discord user ID, or `role:<id>`. Use GitHub logins as
+  names: whoever started a build that fails is then called too. To copy an ID:
+  Developer Mode on, right-click the person or role.
+- `owners`: who is called when something fails. Keys are a QA test's id,
+  a metric (`size`, `fps`, `hitches`, `memory`, `load`, `heat`), `build`, or `*`
+  for everything without a key of its own.
+- `rules`: who is called by what the error says (message and first lines of the
+  stack, regular expression, upper and lower case are the same). The first rule
+  that matches wins over `owners`, so the same test calls the artists for a
+  missing sprite and the developers for a null reference.
+- Nobody is called when things pass. Only the listed IDs can be pinged: an `@`
+  in a commit message or a log does nothing. If a role is not pinged, turn on
+  "Allow anyone to @mention this role" in its settings.
+
 ### Per-platform threads (`unity-pipeline.yml`)
 
 Each platform can post into its own thread — Android builds into an Android

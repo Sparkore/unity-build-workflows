@@ -1,0 +1,208 @@
+# qa-android.yml - the QA bot plays a finished Android build and posts the results to Discord.
+#
+# Takes the APK that the build delivered to Firebase App Distribution, plays a suite of the project's qa.json on the emulators and
+# phones of a self-hosted PC, and posts: a thread for the build, the summary, one message per test with its pictures and log.
+# Uses no GitHub artifact and no cache. The bot is Core's DebugModule/QA (a submodule of the project); set-up: docs/QA.md.
+#
+# Caller: templates/consumer-13-qa.yml
+#
+# Runs only when the project has devices: `devices` (variable QA_DEVICES) is not empty.
+
+name: QA Android
+
+on:
+  workflow_call:
+    inputs:
+      devices:
+        description: adb serials, separated by commas (127.0.0.1:16448 for an emulator). They belong to the bot - the app and its data are removed first. Empty = no QA.
+        required: true
+        type: string
+      suite:
+        description: Suite of the project's qa.json.
+        required: false
+        default: 'smoke'
+        type: string
+      build-number:
+        description: Build number (versionCode) in Firebase App Distribution. Empty = the newest build.
+        required: false
+        default: ''
+        type: string
+      environment:
+        description: GitHub Environment of the build (development, staging, production) - its secrets and its Discord thread.
+        required: false
+        default: 'development'
+        type: string
+      title:
+        description: What the Discord thread calls the build. Empty = the name of the environment.
+        required: false
+        default: ''
+        type: string
+      project-path:
+        description: Folder of the Unity project, where qa.json is.
+        required: false
+        default: '.'
+        type: string
+      core-path:
+        description: The Core submodule, from project-path.
+        required: false
+        default: 'Packages/com.gdk.core'
+        type: string
+      runner-labels:
+        description: Labels of the PC with the devices, as a JSON list.
+        required: false
+        default: '["self-hosted","Windows"]'
+        type: string
+      timeout-minutes:
+        required: false
+        default: 180
+        type: number
+      toolkit-repo:
+        description: Toolkit repository (owner/repo) the scripts come from.
+        required: false
+        default: 'Sparkore/unity-build-workflows'
+        type: string
+      toolkit-ref:
+        description: Toolkit ref the scripts come from. Use the same ref as `uses:`.
+        required: false
+        default: 'v9'
+        type: string
+    secrets:
+      SUBMODULE_SSH_KEY:
+        description: SSH key that can read the Core repository. Empty = the runner account's own key.
+        required: false
+      FIREBASE_SERVICE_ACCOUNT_JSON:
+        description: Service account that can read Firebase App Distribution.
+        required: true
+      DISCORD_WEBHOOK_URL:
+        description: Webhook of the build channel. Empty = the results stay on the run's page.
+        required: false
+      DISCORD_BOT_TOKEN:
+        description: Bot of the server. Only needed when the channel is not a forum - a webhook cannot make threads there.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    name: ${{ inputs.suite }}
+    if: ${{ inputs.devices != '' }}
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUN: ${{ github.run_number }}-${{ github.run_attempt }}
+    steps:
+      # On a self-hosted Windows PC `bash` on PATH is often WSL's. Git for Windows is always there: use its bash in the next steps.
+      - name: Use Git Bash (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path (Resolve-Path (Join-Path (& git --exec-path) '..\..\..')).Path 'bin'
+          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { Write-Output "::error title=Git Bash not found::Install Git for Windows for the runner account"; exit 1 }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
+
+      # Everything goes under .qa: the workspace itself is where the builds of this PC keep their Unity Library.
+      - name: Checkout the test plan
+        uses: actions/checkout@v4
+        with:
+          path: .qa/game
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            qa.json
+            .gitmodules
+            discord.json
+
+      - name: Checkout toolkit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.toolkit-repo }}
+          ref: ${{ inputs.toolkit-ref }}
+          path: .qa/toolkit
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/common
+            scripts/qa
+
+      - name: Python
+        run: bash .qa/toolkit/scripts/common/ensure_python.sh
+
+      # Not actions/checkout: its ssh-key input fails for a Windows service account (icacls).
+      - name: Get the bot's runner from Core
+        env:
+          SUBMODULE_SSH_KEY: ${{ secrets.SUBMODULE_SSH_KEY }}
+          CORE: ${{ inputs.project-path == '.' && inputs.core-path || format('{0}/{1}', inputs.project-path, inputs.core-path) }}
+        run: bash .qa/toolkit/scripts/qa/fetch_core_tools.sh .qa/game "$CORE" .qa/core
+
+      - name: Get the build from Firebase
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID_ANDROID }}
+          BUILD: ${{ inputs.build-number }}
+        run: |
+          rm -f .qa/build.apk .qa/build.json
+          python3 .qa/toolkit/scripts/qa/fetch_firebase_build.py --build "$BUILD" --out .qa/build.apk --info .qa/build.json
+
+      # A runner service has no desktop: a scheduled task of the logged-on user starts them (scripts/qa/setup_emulators.ps1).
+      - name: Start the emulators
+        if: runner.os == 'Windows'
+        run: MSYS_NO_PATHCONV=1 schtasks /run /tn "\QA\Emulators up" || echo "::notice::No emulator task on this PC; phones are used all the same"
+
+      - name: Play
+        env:
+          DEVICES: ${{ inputs.devices }}
+          SUITE: ${{ inputs.suite }}
+          PROJECT: ${{ inputs.project-path }}
+          UNITY_ROOT: ${{ vars.UNITY_EDITOR_ROOT_WINDOWS }}
+        run: |
+          # adb: the ADB variable of the PC, PATH, or the one that comes with Unity.
+          if [ -z "${ADB:-}" ] && ! command -v adb >/dev/null && [ -n "$UNITY_ROOT" ]; then
+            found="$(ls "$(cygpath -u "$UNITY_ROOT")"/*/Editor/Data/PlaybackEngines/AndroidPlayer/SDK/platform-tools/adb.exe 2>/dev/null | tail -1 || true)"
+            [ -z "$found" ] || export ADB="$(cygpath -m "$found")"
+          fi
+          python3 .qa/core/DebugModule/QA/Tools~/qa.py suite --config ".qa/game/$PROJECT/qa.json" --suite "$SUITE" --devices "$DEVICES" \
+            --apk .qa/build.apk --run "$RUN" --seed "$GITHUB_RUN_NUMBER"
+
+      # What got worse without breaking a test. The history stays on this PC, next to the checkouts.
+      - name: Compare with earlier builds
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          PROJECT: ${{ inputs.project-path }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SUITE: ${{ inputs.suite }}
+        run: |
+          work="$(dirname "$(cygpath -u "$RUNNER_WORKSPACE" 2>/dev/null || printf '%s' "$RUNNER_WORKSPACE")")"
+          python3 .qa/toolkit/scripts/qa/find_suspects.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json \
+            --config ".qa/game/$PROJECT/qa.json" --history "$work/_qa-history/$GITHUB_REPOSITORY/$ENVIRONMENT-$SUITE.json"
+
+      - name: Post to Discord
+        if: ${{ !cancelled() }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_QA_CHANNEL: ${{ vars.DISCORD_QA_CHANNEL }}   # empty = the build channel
+          VARIABLES: ${{ toJSON(vars) }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          TITLE: ${{ inputs.title || inputs.environment }}
+          PROJECT: ${{ inputs.project-path }}
+        run: |
+          config=.qa/game/.github/discord.json
+          # The thread of the platform's builds: used when a thread of its own cannot be made, and searched for the build's message.
+          threads="$(printf '%s' "$VARIABLES" | python3 .qa/toolkit/scripts/common/resolve_discord_threads.py --environment "$ENVIRONMENT" --config "$config" | tr -d '\r')"
+          DISCORD_THREAD_ID="$(sed -n 's/^Android=//p' <<<"$threads")"
+          export DISCORD_THREAD_ID="${DISCORD_THREAD_ID:-$(sed -n 's/^thread-id=//p' <<<"$threads")}"
+          commit="$(git -C .qa/game log -1 --format='`%h` %s (%an)') · \`$GITHUB_REF_NAME\`"
+          python3 .qa/toolkit/scripts/qa/post_results_discord.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json --config "$config" \
+            --title "$TITLE" --commit "$commit" --login "$GITHUB_ACTOR" --seed "$GITHUB_RUN_NUMBER" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Stop the emulators
+        if: always() && runner.os == 'Windows'
+        run: MSYS_NO_PATHCONV=1 schtasks /run /tn "\QA\Emulators down" || true

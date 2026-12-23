@@ -496,14 +496,11 @@ def test_the_graph_shows_the_human_name(resolve_matrix):
                                   "consumer-23-release-windows",
                                   "consumer-24-release-linux"])
 def test_a_form_stays_within_reach_of_the_dispatch_input_limit(name):
-    """GitHub documents a maximum of 10 `workflow_dispatch` inputs. The two
-    build forms sit at 11 and have dispatched fine all along, so the limit is
-    not enforced as documented — but it is not a number to drift past casually.
-    This is a tripwire, not a rule: if a form needs a twelfth input, check the
-    limit is still unenforced before adding it, and move something into a
-    repository variable if it is not.
+    """GitHub documents a maximum of 25 `workflow_dispatch` inputs (it was 10
+    when these forms were written). A form past the limit is rejected at
+    dispatch time, so move something into a repository variable instead.
     """
     template = yaml.safe_load((TEMPLATES / f"{name}.yml").read_text())
     triggers = template.get("on") or template[True]
     count = len(triggers["workflow_dispatch"]["inputs"])
-    assert count <= 11, f"{name} has {count} inputs; GitHub documents 10"
+    assert count <= 25, f"{name} has {count} inputs; GitHub documents 25"

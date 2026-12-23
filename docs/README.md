@@ -48,6 +48,7 @@ drift apart quietly.
 | [MIGRATING_TO_ENVIRONMENT_SECRETS.md](MIGRATING_TO_ENVIRONMENT_SECRETS.md) | Move signing secrets from repository level to one set per environment |
 | [VERSIONING.md](VERSIONING.md) | Version name and build number: where they come from, per-build-type offsets, how they reach the app |
 | [DISCORD_NOTIFICATIONS.md](DISCORD_NOTIFICATIONS.md) | Build and release notifications |
+| [QA.md](QA.md) | The QA bot: plays every Android build on emulators and phones, results in a Discord thread |
 
 ## Per-platform notes
 

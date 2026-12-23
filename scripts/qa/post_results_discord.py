@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Posts a suite's results to Discord: a thread for the build with the build itself, the summary, then every test with its pictures and log.
+
+  post_results_discord.py --results qa-out/<run> --build build.json --config .github/discord.json --title Development --run-url https://...
+
+Environment:
+  DISCORD_WEBHOOK_URL   webhook of the build channel
+  DISCORD_THREAD_ID     optional: the thread to use when a thread of its own cannot be made
+  DISCORD_BOT_TOKEN     optional: a bot of the server (Create Public Threads, Send Messages in Threads, Read Message History)
+  DISCORD_QA_CHANNEL    optional, with the bot: ID of another channel for the threads. The bot makes its own webhook there (Manage Webhooks)
+
+Discord lets a webhook make threads in forum channels only. In a text channel the bot makes the thread, and forwards the message in
+which CI announced the build (found by --run-url); the webhook posts everything else. Without the bot the build is posted again.
+A clean run posts nothing ("qa": {"report": "always"} in the config changes that): a thread means that somebody has to look.
+suspects.json of find_suspects.py, when it is there, makes a run worth a thread although every test passed.
+--config: the tone of the messages and who is called when a test fails (scripts/common/discord_voice.py).
+The summary also goes to the run's page on GitHub (GITHUB_STEP_SUMMARY). No artifact and no cache is used.
+--dry-run prints the messages. Only the Python standard library is used.
+"""
+import argparse, base64, json, mimetypes, os, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
+from discord_voice import Voice, mentions  # noqa: E402
+
+API = "https://discord.com/api/v10"
+GREEN, RED, YELLOW, GREY = 0x2A9D5B, 0xDD3333, 0xF2A900, 0x808890
+FILES_PER_MESSAGE, MAX_FILE = 10, 9 << 20
+ICONS = {"Pass": "✅", "NotRun": "⏭️"}
+FORUMS = (15, 16)
+
+
+class DiscordError(Exception):
+    def __init__(self, status, text):
+        super().__init__(f"Discord answered {status}: {text[:300]}")
+        self.status = status
+
+
+def cut(text, length):
+    text = str(text or "").strip()
+    return text if len(text) <= length else text[:length - 1] + "…"
+
+
+def duration(seconds):
+    seconds = round(seconds or 0)
+    return f"{seconds // 60}m {seconds % 60:02}s" if seconds >= 60 else f"{seconds}s"
+
+
+def send(method, url, payload=None, files=(), token=None):
+    """One request; waits when Discord says that it is too fast. files: (name, bytes)."""
+    headers = {"User-Agent": "DiscordBot (https://github.com/Sparkore/unity-build-workflows, 1)"}
+    if token:
+        headers["Authorization"] = f"Bot {token}"
+    body = None
+    if files:
+        boundary = uuid.uuid4().hex
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        parts = [(f'name="payload_json"', "application/json", json.dumps(payload).encode())]
+        parts += [(f'name="files[{index}]"; filename="{name}"', mimetypes.guess_type(name)[0] or "application/octet-stream", data) for index, (name, data) in enumerate(files)]
+        body = b"".join(f"--{boundary}\r\nContent-Disposition: form-data; {field}\r\nContent-Type: {kind}\r\n\r\n".encode() + data + b"\r\n" for field, kind, data in parts) + f"--{boundary}--\r\n".encode()
+    elif payload is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(payload).encode()
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, body, headers, method=method), timeout=120) as answer:
+                text = answer.read()
+                return json.loads(text) if text else {}
+        except urllib.error.HTTPError as error:
+            text = error.read().decode("utf-8", "replace")
+            if error.code == 429 or error.code >= 500:
+                try:
+                    pause = float(json.loads(text).get("retry_after", 2))
+                except ValueError:
+                    pause = 2 ** attempt
+                time.sleep(min(pause, 60) + .5)
+                continue
+            raise DiscordError(error.code, text)
+        except urllib.error.URLError as error:
+            if attempt == 5:
+                raise DiscordError(0, str(error.reason))
+            time.sleep(2 ** attempt)
+    raise DiscordError(429, "still too many requests")
+
+
+def picture(user):
+    """The user's avatar as Discord takes it for a webhook, or None."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"https://cdn.discordapp.com/avatars/{user['id']}/{user['avatar']}.png?size=256", headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as answer:
+            return "data:image/png;base64," + base64.b64encode(answer.read()).decode()
+    except (KeyError, OSError):
+        return None
+
+
+class Thread:
+    """Where the messages go. Opened with the first message."""
+
+    def __init__(self, webhook, token, fallback, dry, channel=""):
+        self.webhook, self.token, self.fallback, self.dry, self.channel, self.id = webhook, token, fallback, dry, channel, None
+        self.build_channel, self.fallback_place = None, ""
+
+    def open(self, name, first, run_url, number=""):
+        name = cut(name, 100)
+        first.setdefault("allowed_mentions", {"parse": []})
+        if self.dry:
+            print(f"### thread: {name}")
+            return self.post(first)
+        if self.token and self.channel:
+            try:
+                self.move_to_channel()
+            except DiscordError as error:
+                print(f"::warning title=QA channel not used::The bot needs View Channel and Manage Webhooks in DISCORD_QA_CHANNEL. {error}")
+                if not self.webhook:
+                    raise
+        if self.token:
+            try:
+                return self.open_with_bot(name, first, run_url, number)
+            except DiscordError as error:
+                print(f"::warning::The bot could not open the thread, trying the webhook. {error}")
+        try:
+            self.id = send("POST", self.address(), dict(first, thread_name=name))["channel_id"]
+        except DiscordError as error:
+            if error.status != 400:
+                raise
+            # A text channel: only a bot can make threads there.
+            print(f"::warning title=No thread of its own::This Discord channel is not a forum, so a webhook cannot make a thread. Set the DISCORD_BOT_TOKEN secret. Posting to "
+                  f"{'thread ' + self.fallback if self.fallback else 'the channel'} instead.")
+            self.id = self.fallback or None
+            self.post(dict(first, content=f"## {name}"))
+
+    def move_to_channel(self):
+        """A webhook posts in its own channel only, so the QA channel gets one, with the bot's name and picture. The next runs use it again."""
+        me = send("GET", f"{API}/users/@me", token=self.token)
+        address = f"{API}/channels/{self.channel}/webhooks"
+        own = next((hook for hook in send("GET", address, token=self.token) if hook.get("token") and (hook.get("user") or {}).get("id") == me["id"]), None)
+        own = own or send("POST", address, {"name": me["username"], "avatar": picture(me)}, token=self.token)
+        if self.webhook:
+            self.build_channel = send("GET", self.webhook)["channel_id"]
+        self.webhook = f"{API}/webhooks/{own['id']}/{own['token']}"
+        self.fallback_place, self.fallback = self.fallback, ""   # that thread is in the build channel: searched, not posted to
+
+    def open_with_bot(self, name, first, run_url, number=""):
+        channel = send("GET", self.webhook)["channel_id"]
+        is_forum = send("GET", f"{API}/channels/{channel}", token=self.token)["type"] in FORUMS
+        start = {"name": name, "auto_archive_duration": 10080}
+        start.update({"message": first} if is_forum else {"type": 11})
+        self.id = send("POST", f"{API}/channels/{channel}/threads", start, token=self.token)["id"]
+        place, message = self.find_build_message(channel, run_url, number)
+        if message:
+            send("POST", f"{API}/channels/{self.id}/messages", {"message_reference": {"type": 1, "message_id": message, "channel_id": place, "fail_if_not_exists": False}}, token=self.token)
+        elif not is_forum:
+            self.post(first)
+
+    def find_build_message(self, channel, run_url, number=""):
+        """The message of CI about this build: the newest that links to the run, else (a build that is played again) the newest of run #number."""
+        found = []
+        for place in dict.fromkeys(filter(None, (self.fallback_place or self.fallback, self.build_channel, channel))):
+            try:
+                found += [(place, message["id"], json.dumps(message.get("embeds", []))) for message in send("GET", f"{API}/channels/{place}/messages?limit=50", token=self.token)]
+            except DiscordError as error:
+                print(f"The bot cannot read channel {place}: {error}")
+        for mark in filter(None, (run_url, number and f"[#{number}](")):
+            for place, message, text in found:
+                if mark in text:
+                    return place, message
+        return None, None
+
+    def mark_clean(self, run_url, number):
+        """A clean build gets no thread, only a tick on CI's message: tells "played, nothing found" from "not played"."""
+        if not self.token or not self.webhook or self.dry:
+            return
+        try:
+            self.build_channel = send("GET", self.webhook)["channel_id"]
+            place, message = self.find_build_message("", run_url, number)
+            if message:
+                send("PUT", f"{API}/channels/{place}/messages/{message}/reactions/%E2%9C%85/@me", {}, token=self.token)
+        except DiscordError as error:
+            print(f"The build's message has no tick (the bot may need Add Reactions). {error}")
+
+    def address(self):
+        query = {"wait": "true"}
+        if self.id:
+            query["thread_id"] = self.id
+        return f"{self.webhook.split('?')[0]}?{urllib.parse.urlencode(query)}"
+
+    def post(self, payload, files=()):
+        payload.setdefault("allowed_mentions", {"parse": []})   # logs and commit texts can contain an @
+        if self.dry:
+            print(json.dumps(payload, indent=1, ensure_ascii=False), [f"{name} {len(data) >> 10} KB" for name, data in files])
+            return
+        send("POST", self.address(), payload, files)
+
+
+def build_message(build, title, commit, run_url):
+    links = [f"[Install page]({build['testers']})" if build.get("testers") else "", f"[APK, about 1 hour]({build['download']})" if build.get("download") else "", f"[CI run]({run_url})" if run_url else ""]
+    embed = {"title": f"📦 {title} · {build.get('version', '?')} ({build.get('build', '?')})", "color": GREY, "description": cut(commit, 500),
+             "fields": [{"name": "Build", "value": cut(" · ".join(filter(None, links)), 1024) or "-"}]}
+    if build.get("sizeMb"):
+        embed["footer"] = {"text": f"{build['sizeMb']} MB"}
+    return {"embeds": [embed]}
+
+
+def error_text(case):
+    """What a failed test says, for the rules of discord.json: its message, then the errors with their first lines of stack."""
+    errors = [f"{error.get('type', '')} {error.get('message', '')}\n" + "\n".join((error.get("stack") or "").splitlines()[:8]) for error in case.get("errors") or []]
+    return "\n".join([case.get("message") or "", *errors])
+
+
+def failed_topics(suite):
+    """(id, text of the error) of the tests that did not pass; a plan that broke off counts with its name."""
+    topics = [(plan["name"], "\n".join(plan["problems"])) for plan in suite["plans"] if plan["problems"]]
+    topics += [(case["id"], error_text(case)) for plan in suite["plans"] for case in plan["cases"] if case["result"] != "Pass"]
+    return topics or ([] if suite["passed"] else ["qa"])
+
+
+def event_of(suite):
+    """Which kind of line fits the result, the worst thing first."""
+    results = {case["result"] for plan in suite["plans"] for case in plan["cases"]}
+    problems = " ".join(problem for plan in suite["plans"] for problem in plan["problems"])
+    if suite["passed"]:
+        return "suspect" if suite.get("suspects") else "pass"
+    if not suite["devices"]:
+        return "no_device"
+    if "Died" in results or "the game died" in problems:
+        return "crash"
+    if "Timeout" in results or "no sign of life" in problems:
+        return "timeout"
+    return "fail"
+
+
+def summary_message(suite, run_url, voice=None, logins=(), seed=0):
+    voice = voice or Voice()
+    suspects = suite.get("suspects") or []
+    lines, passed, total = [], 0, 0
+
+    def team(topic):
+        text, _ = mentions(voice.who([topic]))
+        return f" → {text}" if text else ""
+
+    for one in suspects:
+        lines.append(f"🔎 **{one['text']}**" + (f" in `{one['test']}`" if one["test"] else "") + team(one["metric"]))
+    for plan in suite["plans"]:
+        for problem in plan["problems"]:
+            lines.append(f"⚠️ **{plan['name']}**: {cut(problem, 200)}")
+        for case in plan["cases"]:
+            total, passed = total + 1, passed + (case["result"] == "Pass")
+            if case["id"] == "start" and case["result"] == "Pass":
+                continue   # every launch has one; it counts, but says nothing
+            reason = f": {cut((case.get('message') or '').splitlines()[0] if case.get('message') else case['result'], 160)}" + team((case["id"], error_text(case))) if case["result"] != "Pass" else ""
+            lines.append(f"{ICONS.get(case['result'], '❌')} `{case['id']}` {duration(case.get('seconds'))}{reason}")
+    lines += [f"⚠️ {cut(problem, 200)}" for problem in suite["problems"]]
+    embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{total}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN, "description": cut("\n".join(lines), 4000),
+             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, {"name": "Devices", "value": cut("\n".join(d["name"] for d in suite["devices"]) or "none", 1024), "inline": True}]}
+    if run_url:
+        embed["url"] = run_url
+    topics = [*failed_topics(suite), *(one["metric"] for one in suspects)]
+    called, allowed = mentions(voice.who(topics, logins) if topics else [])
+    return {"content": " ".join(filter(None, [voice.line(event_of(suite), seed), called])), "embeds": [embed], "allowed_mentions": allowed}
+
+
+def step_summary(message):
+    """The same summary as Markdown, for the run's page on GitHub."""
+    embed = message["embeds"][0]
+    return "\n".join([f"### {embed['title']}", "", *(f"- {line}" for line in embed["description"].splitlines()), "", *(f"**{field['name']}:** {field['value']}  " for field in embed["fields"])]) + "\n"
+
+
+def case_messages(plan, case, folder):
+    """The messages of one test: result, numbers, reason and errors, with its log and pictures (more than fit go in further messages)."""
+    speed = case.get("performance") or {}
+    fields = [{"name": "Time", "value": duration(case.get("seconds")), "inline": True}]
+    if speed:
+        fields += [{"name": "FPS", "value": f"{speed.get('averageFps', 0):.0f} (95%: {speed.get('p95FrameMs', 0):.0f} ms, {speed.get('hitches', 0)} hitches)", "inline": True},
+                   {"name": "Memory", "value": f"{speed.get('memoryStartMb')} → {speed.get('memoryEndMb')} MB", "inline": True}]
+    if case.get("message"):
+        fields.append({"name": "Why", "value": f"```\n{cut(case['message'].replace('```', ''), 1000)}\n```"})
+    if case.get("errors"):
+        fields.append({"name": "Errors", "value": cut("\n".join(f"• {error['type']} ×{error['count']}: {cut(error['message'].splitlines()[0] if error['message'] else '', 180)}" for error in case["errors"]), 1024)})
+    embed = {"title": f"{ICONS.get(case['result'], '❌')} {case['id']} · {case['result']}", "color": GREEN if case["result"] == "Pass" else RED, "description": cut(case.get("title"), 300), "fields": fields,
+             "footer": {"text": cut(plan["device"], 200)}}
+
+    text = "\n".join(case.get("log") or [])
+    for heading, errors in (("ERRORS", case.get("errors")), ("KNOWN ERRORS", case.get("allowedErrors"))):
+        for error in errors or []:
+            text += f"\n\n=== {heading}: {error['type']} x{error['count']}{' (' + error['allowed'] + ')' if error.get('allowed') else ''}\n{error['message']}\n{error['stack']}"
+    files = [(f"{case['id']}-log.txt", text.encode("utf-8")[:MAX_FILE])]
+    # A picture taken twice under one name is in the list twice.
+    for name in dict.fromkeys(case.get("screenshots") or []):
+        path = folder / Path(name).name
+        if path.is_file() and path.stat().st_size <= MAX_FILE:
+            files.append((path.name, path.read_bytes()))
+    yield {"embeds": [embed]}, files[:FILES_PER_MESSAGE]
+    for start in range(FILES_PER_MESSAGE, len(files), FILES_PER_MESSAGE):
+        yield {"content": f"`{case['id']}`, more pictures"}, files[start:start + FILES_PER_MESSAGE]
+
+
+def problem_message(plan, folder):
+    """What went wrong around the game (crash, hang, no report), with the device's log."""
+    files = []
+    for path in sorted([*folder.glob("crash-*.txt"), *folder.glob("hang-*.png"), *folder.glob("logcat.txt")]):
+        files.append((path.name, path.read_bytes()[-MAX_FILE:] if path.suffix == ".txt" else path.read_bytes()))
+    text = "\n".join(f"• {cut(problem, 400)}" for problem in plan["problems"])
+    return {"embeds": [{"title": f"⚠️ {plan['name']}", "color": RED, "description": cut(text, 4000), "footer": {"text": plan["device"] or "no device"}}]}, files[:FILES_PER_MESSAGE]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--results", type=Path, required=True, help="folder with suite.json")
+    parser.add_argument("--build", type=Path, help="build.json of fetch_firebase_build.py")
+    parser.add_argument("--title", default="Build", help="which kind of build, e.g. Development")
+    parser.add_argument("--commit", default="", help="text about the commit")
+    parser.add_argument("--run-url", default="")
+    parser.add_argument("--config", default="", help="the project's .github/discord.json")
+    parser.add_argument("--login", action="append", default=[], help="GitHub login of who made the build; called when a test fails")
+    parser.add_argument("--seed", default="0", help="picks the line, e.g. the run number")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+
+    build = json.loads(args.build.read_text(encoding="utf-8")) if args.build and args.build.is_file() else {}
+    path = args.results / "suite.json"
+    suite = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"suite": "", "passed": False, "seconds": 0, "devices": [], "plans": [], "problems": ["The tests did not start, see the CI run"]}
+    try:
+        suite["suspects"] = json.loads((args.results / "suspects.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        suite["suspects"] = []
+    voice = Voice.load(args.config)
+    summary = summary_message(suite, args.run_url, voice, args.login, args.seed)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+            file.write(step_summary(summary))
+
+    webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    token, channel = os.environ.get("DISCORD_BOT_TOKEN", "").strip(), os.environ.get("DISCORD_QA_CHANNEL", "").strip()
+    if not webhook and not (token and channel) and not args.dry_run:
+        print("::notice::DISCORD_WEBHOOK_URL is not set: nothing posted")
+        return 0
+
+    thread = Thread(webhook, token, os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run, channel)
+    if suite["passed"] and not suite["suspects"] and not voice.reports_always:
+        thread.mark_clean(args.run_url, build.get("build", ""))
+        print("Nothing found: no thread on Discord, the summary is on the run's page")
+        return 0
+    name = f"{'❌' if not suite['passed'] else '⚠️' if suite['suspects'] else '✅'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
+    thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
+    thread.post(summary)
+    for plan in suite["plans"]:
+        folder = args.results / plan["name"]
+        if plan["problems"]:
+            thread.post(*problem_message(plan, folder))
+        for case in plan["cases"]:
+            if case["id"] == "start" and case["result"] == "Pass":
+                continue
+            for payload, files in case_messages(plan, case, folder):
+                thread.post(payload, files)
+    print("Posted to Discord")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except DiscordError as error:
+        print(f"::warning title=QA results not posted::{error}")
+        sys.exit(1)

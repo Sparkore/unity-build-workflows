@@ -101,7 +101,8 @@ jobs:
           WORK=$(mktemp -d)
           mkdir -p "$WORK/.github/workflows"
           for f in "${TEMPLATES[@]}"; do
-            cp "$f" "$WORK/.github/workflows/$(basename "$f")"
+            name="$(basename "$f")"
+            cp "$f" "$WORK/.github/workflows/${name#consumer-}"   # as projects name them: one may call another
           done
           cp .github/actionlint.yaml "$WORK/.github/" 2>/dev/null || true
           git -C "$WORK" init -q .

@@ -174,6 +174,9 @@ def test_entry_point_delegates_to_the_shared_engine(entry):
     for name, job in jobs.items():
         if job in engine:
             continue
+        # The QA bot plays the finished build: a bare call to the project's own 13-qa.yml, which calls qa-android.yml.
+        if name == "qa" and job.get("uses") == "./.github/workflows/13-qa.yml":
+            continue
         assert name == "publish-assets" and "/.github/workflows/publish-content.yml@" in str(job.get("uses", "")), (
             f"{key}: job {name!r} is neither the engine call nor the publish-content.yml call"
         )
