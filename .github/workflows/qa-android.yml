@@ -98,6 +98,16 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
       RUN: ${{ github.run_number }}-${{ github.run_attempt }}
     steps:
+      # On a self-hosted Windows PC `bash` on PATH is often WSL's. Git for Windows is always there: use its bash in the next steps.
+      - name: Use Git Bash (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path (Resolve-Path (Join-Path (& git --exec-path) '..\..\..')).Path 'bin'
+          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { Write-Output "::error title=Git Bash not found::Install Git for Windows for the runner account"; exit 1 }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin -Encoding utf8
+
       # Everything goes under .qa: the workspace itself is where the builds of this PC keep their Unity Library.
       - name: Checkout the test plan
         uses: actions/checkout@v4

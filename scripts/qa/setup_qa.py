@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 
 TOOLKIT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(TOOLKIT / "scripts/common"))
+from discord_voice import Voice  # noqa: E402
 SECRETS = {
     "SUBMODULE_SSH_KEY": "an SSH key that can read the Core repository",
     "FIREBASE_SERVICE_ACCOUNT_JSON": "a service account with the role Firebase App Distribution Admin",
@@ -122,10 +124,11 @@ def check_files(root, report, apply):
             data = json.loads(discord.read_text(encoding="utf-8"))
         except ValueError as error:
             report.bad("a readable .github/discord.json", str(error))
-    if data.get("people") and data.get("owners"):
-        report.ok(f"people to call ({len(data['people'])}) in .github/discord.json")
+    voice = Voice(data)
+    if voice.who(voice.owners):
+        report.ok(f"people to call: {len(voice.who(voice.owners))} in .github/discord.json")
     else:
-        report.note("nobody is called when a test fails: add voice, people and owners to .github/discord.json (templates/discord.example.json)")
+        report.note("nobody is called when a test fails: put Discord IDs under people, and owners, in .github/discord.json (templates/discord.example.json)")
 
 
 def check_github(repo, report, apply, devices):

@@ -166,6 +166,10 @@ class TestWiring:
         assert set(job["secrets"]) == set(called["secrets"]) and set(job["with"]) <= set(called["inputs"])
         assert job["uses"].endswith("@" + job["with"]["toolkit-ref"])
 
+    def test_git_bash_comes_before_every_bash_step(self):
+        steps = self.load(".github/workflows/qa-android.yml")["jobs"]["qa"]["steps"]
+        assert "GITHUB_PATH" in steps[0]["run"] and steps[0]["shell"] == "powershell"
+
     def test_no_artifact_and_no_cache(self):
         text = (ROOT / ".github/workflows/qa-android.yml").read_text(encoding="utf-8")
         assert "upload-artifact" not in text and "download-artifact" not in text and "actions/cache" not in text
