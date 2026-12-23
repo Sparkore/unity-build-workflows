@@ -63,7 +63,7 @@ A webhook can make threads in a **forum** channel only.
 | Forum | a thread per build | a thread per build, CI's build message is forwarded into it |
 | Text | everything goes to the platform's thread (`threads` in `discord.json`) | a thread per build, CI's build message is forwarded into it |
 
-The bot: [discord.com/developers](https://discord.com/developers/applications) > New Application > Bot > Reset Token; turn on Message Content Intent (it finds CI's message by the link in it) and invite it with `https://discord.com/oauth2/authorize?client_id=<application ID>&scope=bot&permissions=309774584832` (View Channel, Create Public Threads, Send Messages, Send Messages in Threads, Read Message History, Manage Webhooks). In a private channel add the bot to the channel as well: the build channel, and the QA channel when there is one.
+The bot: [discord.com/developers](https://discord.com/developers/applications) > New Application > Bot > Reset Token; turn on Message Content Intent (it finds CI's message by the link in it) and invite it with `https://discord.com/oauth2/authorize?client_id=<application ID>&scope=bot&permissions=309774584896` (View Channel, Add Reactions, Create Public Threads, Send Messages, Send Messages in Threads, Read Message History, Manage Webhooks). In a private channel add the bot to the channel as well: the build channel, and the QA channel when there is one.
 
 **QA channel:** with `DISCORD_QA_CHANNEL` the threads are made there, text or forum. The bot makes its own webhook in it, once, with its name and picture, and still forwards the build's message from the build channel.
 
