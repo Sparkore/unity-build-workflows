@@ -68,8 +68,8 @@ on:
         type: string
     secrets:
       SUBMODULE_SSH_KEY:
-        description: SSH key that can read the Core repository.
-        required: true
+        description: SSH key that can read the Core repository. Empty = the runner account's own key.
+        required: false
       FIREBASE_SERVICE_ACCOUNT_JSON:
         description: Service account that can read Firebase App Distribution.
         required: true
@@ -131,33 +131,15 @@ jobs:
             scripts/common
             scripts/qa
 
-      - name: Which Core
-        id: core
-        env:
-          CORE: ${{ inputs.project-path == '.' && inputs.core-path || format('{0}/{1}', inputs.project-path, inputs.core-path) }}
-        run: |
-          set -Eeuo pipefail
-          cd .qa/game
-          sha="$(git ls-tree HEAD "$CORE" | awk '$2 == "commit" {print $3}')"
-          name="$(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk -v path="$CORE" '$2 == path {print $1}')"
-          [ -n "$sha" ] && [ -n "$name" ] || { echo "::error::$CORE is not a submodule of this repository (input core-path)"; exit 1; }
-          url="$(git config -f .gitmodules "${name%.path}.url")"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "repo=$(printf '%s' "${url%.git}" | tr -d '\r' | sed -E 's#^.*github\.com[:/]##')" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout the bot's runner (Core)
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ steps.core.outputs.repo }}
-          ref: ${{ steps.core.outputs.sha }}
-          ssh-key: ${{ secrets.SUBMODULE_SSH_KEY }}
-          path: .qa/core
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: DebugModule/QA/Tools~
-
       - name: Python
         run: bash .qa/toolkit/scripts/common/ensure_python.sh
+
+      # Not actions/checkout: its ssh-key input fails for a Windows service account (icacls).
+      - name: Get the bot's runner from Core
+        env:
+          SUBMODULE_SSH_KEY: ${{ secrets.SUBMODULE_SSH_KEY }}
+          CORE: ${{ inputs.project-path == '.' && inputs.core-path || format('{0}/{1}', inputs.project-path, inputs.core-path) }}
+        run: bash .qa/toolkit/scripts/qa/fetch_core_tools.sh .qa/game "$CORE" .qa/core
 
       - name: Get the build from Firebase
         env:

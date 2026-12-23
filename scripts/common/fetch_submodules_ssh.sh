@@ -11,6 +11,9 @@
 #                            temp file, removed on exit)
 #   SUBMODULE_SSH_KEY_FILE   a key file on the runner machine (runner .env)
 #   otherwise                the runner account's own ~/.ssh keys
+#
+# With arguments: runs them as a command with these credentials, instead of
+# fetching the submodules.
 set -Eeuo pipefail
 
 # actions/checkout rewrites submodule URLs to HTTPS and injects
@@ -51,6 +54,10 @@ else
 fi
 
 export GIT_SSH_COMMAND="ssh ${_ssh_opts}"
+if [[ $# -gt 0 ]]; then
+  "$@"
+  exit
+fi
 git submodule sync --recursive
 # --force is not optional. actions/checkout runs `git clean -ffdx`, which
 # empties a submodule's working tree while leaving its gitdir behind at the
