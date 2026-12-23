@@ -170,6 +170,19 @@ jobs:
           python3 .qa/core/DebugModule/QA/Tools~/qa.py suite --config ".qa/game/$PROJECT/qa.json" --suite "$SUITE" --devices "$DEVICES" \
             --apk .qa/build.apk --run "$RUN" --seed "$GITHUB_RUN_NUMBER"
 
+      # What got worse without breaking a test. The history stays on this PC, next to the checkouts.
+      - name: Compare with earlier builds
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          PROJECT: ${{ inputs.project-path }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SUITE: ${{ inputs.suite }}
+        run: |
+          work="$(dirname "$(cygpath -u "$RUNNER_WORKSPACE" 2>/dev/null || printf '%s' "$RUNNER_WORKSPACE")")"
+          python3 .qa/toolkit/scripts/qa/find_suspects.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json \
+            --config ".qa/game/$PROJECT/qa.json" --history "$work/_qa-history/$GITHUB_REPOSITORY/$ENVIRONMENT-$SUITE.json"
+
       - name: Post to Discord
         if: ${{ !cancelled() }}
         env:

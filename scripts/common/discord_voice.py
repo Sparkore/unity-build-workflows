@@ -6,13 +6,16 @@ Both come from the project's `.github/discord.json`, next to `threads` (docs/DIS
     {
       "voice":  { "style": "fun", "language": "vi", "lines": { "pass": ["..."] } },
       "people": { "<github login>": "<discord user id>", "designers": "role:<discord role id>" },
-      "owners": { "build": ["<name in people>"], "*": ["..."], "<test id>": ["..."] }
+      "owners": { "build": ["<name in people>"], "*": ["..."], "<test id>": ["..."] },
+      "rules":  [ { "match": "<regular expression>", "who": ["<name in people>"] } ]
     }
 
 style     fun | plain (default: plain, no line at all). language: vi | en (default en).
 lines     the project's own lines for an event; they replace the built-in ones of that event.
 people    a name to a Discord user ID or `role:<id>`. Use GitHub logins, so the author of a commit is found.
-owners    who is called when something fails: a test id, `build`, or `*` for everything else.
+owners    who is called when something fails: a test id, `build`, a metric of find_suspects.py (`size`, `fps`...), or `*` for everything else.
+rules     who is called by what the error says; the first rule that matches wins over `owners`. The same test can fail for a missing
+          sprite today and for a null reference tomorrow.
 
 Nobody is called when things pass. IDs are not secrets. A broken file never fails a run.
 
@@ -36,6 +39,7 @@ LINES = {
                  "Hôm qua còn chạy mà… câu này bot nghe nhiều rồi nha. 👀", "Không sao, bug nào rồi cũng sẽ được fix. Trừ con này, nếu không ai chịu nhìn. 🫠"],
         "crash": ["Game vừa bay màu ngay trước mắt bot. 💥", "Đang chơi thì game tắt cái bụp. Bot thề là không bấm gì bậy. 🙈", "Crash rồi! Xin một phút mặc niệm. 🕯️"],
         "timeout": ["Bot chờ tới mọc râu mà game vẫn đứng im. 🧔", "Chờ hoài chờ mãi, pha xong ly cà phê mà chưa thấy gì. ☕"],
+        "suspect": ["Chưa hẳn là bug, nhưng mùi hơi lạ lạ nha. 🕵️", "Test xanh hết mà số má cứ sai sai, ai ngó giúp với. 🤨", "Không ai làm gì sai cả, chỉ là game tự nhiên nặng hơn thôi. Tự nhiên thiệt hả? 🐘"],
         "no_device": ["Bot tới giờ làm mà không thấy máy đâu. Ai rút dây vậy? 🔌", "Không có máy nào chịu dậy đi làm hôm nay. 📵"],
         "build_failed": ["Build đổ rồi, bình tĩnh, uống miếng nước rồi vào xem log. 🥤", "Unity nói không, và Unity rất cứng đầu. 🧱", "Build tạch. Ai vừa commit thì hít một hơi thật sâu nha. 😮‍💨"],
         "build_ok": ["Bánh mới ra lò, còn nóng! 🥐", "Build xong rồi, mời cả nhà vào test. 🎮"],
@@ -45,6 +49,7 @@ LINES = {
         "fail": ["Lost bug found, would the parents please come to the front desk. 📢", "The bot tripped over something. A little help? 🤕", "Good news: we found it before the players did. Bad news: it is still a bug. 🐛"],
         "crash": ["The game vanished right in front of the bot. 💥", "It crashed. The bot swears it touched nothing. 🙈"],
         "timeout": ["The bot waited so long that it grew a beard. 🧔"],
+        "suspect": ["Not a bug yet, but it smells funny. 🕵️", "All tests are green, the numbers are not so sure. 🤨"],
         "no_device": ["The bot came to work and found no device. Who pulled the cable? 🔌"],
         "build_failed": ["The build fell over. Deep breath, then the log. 😮‍💨", "Unity said no, and Unity is stubborn. 🧱"],
         "build_ok": ["Fresh out of the oven! 🥐"],
@@ -68,6 +73,13 @@ class Voice:
                 self.lines[event] = [str(line) for line in lines]
         self.people = {str(name).lower(): str(value).strip() for name, value in section("people").items()}
         self.owners = section("owners")
+        self.rules = []
+        for rule in data.get("rules") if isinstance(data.get("rules"), list) else []:
+            try:
+                self.rules.append((re.compile(rule["match"], re.IGNORECASE), rule["who"]))
+            except (KeyError, TypeError, re.error) as error:
+                print(f"::warning title=Discord config::A rule cannot be used: {rule} ({error})", file=sys.stderr)
+        self.reports_always = section("qa").get("report") == "always"
 
     @classmethod
     def load(cls, path):
@@ -87,10 +99,12 @@ class Voice:
         return random.Random(f"{event}:{seed}").choice(lines) if lines else ""
 
     def who(self, topics, logins=()):
-        """Discord IDs ('123' or 'role:123') to call for failed topics (test ids, 'build'), and for these GitHub logins."""
+        """Discord IDs ('123' or 'role:123') to call for failed topics, and for these GitHub logins. A topic is a test id, a metric or
+        'build', or a pair of it and the text of its error."""
         names = [login for login in logins if login]
         for topic in topics:
-            entry = self.owners.get(topic, self.owners.get("*", []))
+            topic, text = topic if isinstance(topic, tuple) else (topic, "")
+            entry = next((who for pattern, who in self.rules if text and pattern.search(text)), None) or self.owners.get(topic, self.owners.get("*", []))
             names += entry if isinstance(entry, list) else [entry]
         found = (self.people.get(str(name).lower(), str(name)) for name in names)
         return list(dict.fromkeys(value for value in found if ID.match(value)))

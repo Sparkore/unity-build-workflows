@@ -84,18 +84,24 @@ team's tone and call the people who should look. Both are optional sections of
 {
   "voice":  { "style": "fun", "language": "vi", "lines": { "pass": ["our own line"] } },
   "people": { "github-login": "100000000000000005", "designers": "role:100000000000000006" },
-  "owners": { "build": ["github-login"], "bosses": ["designers"], "*": ["github-login"] }
+  "owners": { "build": ["github-login"], "bosses": ["designers"], "*": ["github-login"] },
+  "rules":  [ { "match": "blueprint|\\.csv", "who": ["designers"] } ]
 }
 ```
 
 - `voice.style`: `fun` or `plain` (default). `language`: `vi` or `en`. `lines`
   replaces the built-in lines of an event: `pass`, `fail`, `crash`, `timeout`,
-  `no_device`, `build_ok`, `build_failed`.
+  `suspect`, `no_device`, `build_ok`, `build_failed`.
 - `people`: a name to a Discord user ID, or `role:<id>`. Use GitHub logins as
   names: whoever started a build that fails is then called too. To copy an ID:
   Developer Mode on, right-click the person or role.
 - `owners`: who is called when something fails. Keys are a QA test's id,
-  `build`, or `*` for everything without a key of its own.
+  a metric (`size`, `fps`, `hitches`, `memory`, `load`, `heat`), `build`, or `*`
+  for everything without a key of its own.
+- `rules`: who is called by what the error says (message and first lines of the
+  stack, regular expression, upper and lower case are the same). The first rule
+  that matches wins over `owners`, so the same test calls the artists for a
+  missing sprite and the developers for a null reference.
 - Nobody is called when things pass. Only the listed IDs can be pinged: an `@`
   in a commit message or a log does nothing. If a role is not pinged, turn on
   "Allow anyone to @mention this role" in its settings.

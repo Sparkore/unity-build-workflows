@@ -11,6 +11,8 @@ Environment:
 
 Discord lets a webhook make threads in forum channels only. In a text channel the bot makes the thread, and forwards the message in
 which CI announced the build (found by --run-url); the webhook posts everything else. Without the bot the build is posted again.
+A clean run posts nothing ("qa": {"report": "always"} in the config changes that): a thread means that somebody has to look.
+suspects.json of find_suspects.py, when it is there, makes a run worth a thread although every test passed.
 --config: the tone of the messages and who is called when a test fails (scripts/common/discord_voice.py).
 The summary also goes to the run's page on GitHub (GITHUB_STEP_SUMMARY). No artifact and no cache is used.
 --dry-run prints the messages. Only the Python standard library is used.
@@ -22,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 from discord_voice import Voice, mentions  # noqa: E402
 
 API = "https://discord.com/api/v10"
-GREEN, RED, GREY = 0x2A9D5B, 0xDD3333, 0x808890
+GREEN, RED, YELLOW, GREY = 0x2A9D5B, 0xDD3333, 0xF2A900, 0x808890
 FILES_PER_MESSAGE, MAX_FILE = 10, 9 << 20
 ICONS = {"Pass": "✅", "NotRun": "⏭️"}
 FORUMS = (15, 16)
@@ -163,6 +165,18 @@ class Thread:
                     return place, message
         return None, None
 
+    def mark_clean(self, run_url, number):
+        """A clean build gets no thread, only a tick on CI's message: tells "played, nothing found" from "not played"."""
+        if not self.token or not self.webhook or self.dry:
+            return
+        try:
+            self.build_channel = send("GET", self.webhook)["channel_id"]
+            place, message = self.find_build_message("", run_url, number)
+            if message:
+                send("PUT", f"{API}/channels/{place}/messages/{message}/reactions/%E2%9C%85/@me", {}, token=self.token)
+        except DiscordError as error:
+            print(f"The build's message has no tick (the bot may need Add Reactions). {error}")
+
     def address(self):
         query = {"wait": "true"}
         if self.id:
@@ -186,11 +200,17 @@ def build_message(build, title, commit, run_url):
     return {"embeds": [embed]}
 
 
+def error_text(case):
+    """What a failed test says, for the rules of discord.json: its message, then the errors with their first lines of stack."""
+    errors = [f"{error.get('type', '')} {error.get('message', '')}\n" + "\n".join((error.get("stack") or "").splitlines()[:8]) for error in case.get("errors") or []]
+    return "\n".join([case.get("message") or "", *errors])
+
+
 def failed_topics(suite):
-    """The ids of the tests that did not pass; a plan that broke off counts with its name."""
-    topics = [plan["name"] for plan in suite["plans"] if plan["problems"]]
-    topics += [case["id"] for plan in suite["plans"] for case in plan["cases"] if case["result"] != "Pass"]
-    return list(dict.fromkeys(topics)) or ([] if suite["passed"] else ["qa"])
+    """(id, text of the error) of the tests that did not pass; a plan that broke off counts with its name."""
+    topics = [(plan["name"], "\n".join(plan["problems"])) for plan in suite["plans"] if plan["problems"]]
+    topics += [(case["id"], error_text(case)) for plan in suite["plans"] for case in plan["cases"] if case["result"] != "Pass"]
+    return topics or ([] if suite["passed"] else ["qa"])
 
 
 def event_of(suite):
@@ -198,7 +218,7 @@ def event_of(suite):
     results = {case["result"] for plan in suite["plans"] for case in plan["cases"]}
     problems = " ".join(problem for plan in suite["plans"] for problem in plan["problems"])
     if suite["passed"]:
-        return "pass"
+        return "suspect" if suite.get("suspects") else "pass"
     if not suite["devices"]:
         return "no_device"
     if "Died" in results or "the game died" in problems:
@@ -209,7 +229,16 @@ def event_of(suite):
 
 
 def summary_message(suite, run_url, voice=None, logins=(), seed=0):
+    voice = voice or Voice()
+    suspects = suite.get("suspects") or []
     lines, passed, total = [], 0, 0
+
+    def team(topic):
+        text, _ = mentions(voice.who([topic]))
+        return f" → {text}" if text else ""
+
+    for one in suspects:
+        lines.append(f"🔎 **{one['text']}**" + (f" in `{one['test']}`" if one["test"] else "") + team(one["metric"]))
     for plan in suite["plans"]:
         for problem in plan["problems"]:
             lines.append(f"⚠️ **{plan['name']}**: {cut(problem, 200)}")
@@ -217,15 +246,15 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0):
             total, passed = total + 1, passed + (case["result"] == "Pass")
             if case["id"] == "start" and case["result"] == "Pass":
                 continue   # every launch has one; it counts, but says nothing
-            reason = f": {cut((case.get('message') or '').splitlines()[0] if case.get('message') else case['result'], 160)}" if case["result"] != "Pass" else ""
+            reason = f": {cut((case.get('message') or '').splitlines()[0] if case.get('message') else case['result'], 160)}" + team((case["id"], error_text(case))) if case["result"] != "Pass" else ""
             lines.append(f"{ICONS.get(case['result'], '❌')} `{case['id']}` {duration(case.get('seconds'))}{reason}")
     lines += [f"⚠️ {cut(problem, 200)}" for problem in suite["problems"]]
-    embed = {"title": f"{'✅ PASS' if suite['passed'] else '❌ FAIL'} · QA {suite['suite']} · {passed}/{total}", "color": GREEN if suite["passed"] else RED, "description": cut("\n".join(lines), 4000),
+    embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{total}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN, "description": cut("\n".join(lines), 4000),
              "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, {"name": "Devices", "value": cut("\n".join(d["name"] for d in suite["devices"]) or "none", 1024), "inline": True}]}
     if run_url:
         embed["url"] = run_url
-    voice = voice or Voice()
-    called, allowed = mentions([] if suite["passed"] else voice.who(failed_topics(suite), logins))
+    topics = [*failed_topics(suite), *(one["metric"] for one in suspects)]
+    called, allowed = mentions(voice.who(topics, logins) if topics else [])
     return {"content": " ".join(filter(None, [voice.line(event_of(suite), seed), called])), "embeds": [embed], "allowed_mentions": allowed}
 
 
@@ -289,7 +318,12 @@ def main():
     build = json.loads(args.build.read_text(encoding="utf-8")) if args.build and args.build.is_file() else {}
     path = args.results / "suite.json"
     suite = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"suite": "", "passed": False, "seconds": 0, "devices": [], "plans": [], "problems": ["The tests did not start, see the CI run"]}
-    summary = summary_message(suite, args.run_url, Voice.load(args.config), args.login, args.seed)
+    try:
+        suite["suspects"] = json.loads((args.results / "suspects.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        suite["suspects"] = []
+    voice = Voice.load(args.config)
+    summary = summary_message(suite, args.run_url, voice, args.login, args.seed)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
             file.write(step_summary(summary))
@@ -301,7 +335,11 @@ def main():
         return 0
 
     thread = Thread(webhook, token, os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run, channel)
-    name = f"{'✅' if suite['passed'] else '❌'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
+    if suite["passed"] and not suite["suspects"] and not voice.reports_always:
+        thread.mark_clean(args.run_url, build.get("build", ""))
+        print("Nothing found: no thread on Discord, the summary is on the run's page")
+        return 0
+    name = f"{'❌' if not suite['passed'] else '⚠️' if suite['suspects'] else '✅'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
     thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
     thread.post(summary)
     for plan in suite["plans"]:

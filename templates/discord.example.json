@@ -22,6 +22,11 @@
   "owners": {
     "build": ["github-login"],
     "test-id": ["designers"],
+    "size": ["github-login", "designers"],
     "*": ["github-login"]
-  }
+  },
+  "rules": [
+    { "match": "blueprint|\\.csv", "who": ["designers"] }
+  ],
+  "qa": { "report": "issues" }
 }

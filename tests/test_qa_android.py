@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "scripts/common"), str(ROOT / "scripts/qa")]
 import discord_voice  # noqa: E402
 import fetch_firebase_build  # noqa: E402
+import find_suspects  # noqa: E402
 import post_results_discord as results  # noqa: E402
 import setup_qa  # noqa: E402
 
@@ -38,7 +39,7 @@ class TestVoice:
 
     @pytest.mark.parametrize("language", ["vi", "en"])
     def test_every_event_has_lines(self, language):
-        assert set(discord_voice.LINES[language]) == {"pass", "fail", "crash", "timeout", "no_device", "build_failed", "build_ok"}
+        assert set(discord_voice.LINES[language]) == {"pass", "suspect", "fail", "crash", "timeout", "no_device", "build_failed", "build_ok"}
 
     def test_own_lines_replace_the_built_in_ones(self):
         voice = discord_voice.Voice({"voice": {"style": "fun", "lines": {"pass": ["ours"]}}})
@@ -55,6 +56,96 @@ class TestVoice:
                                                  capture_output=True, check=True).stdout) for event in ("build_failed", "build_ok")}
         assert f"<@{DEV}>" in said["build_failed"]["content"] and said["build_failed"]["allowed_mentions"]["users"] == [DEV]
         assert "<@" not in said["build_ok"]["content"]
+
+
+    def test_error_text_picks_the_team_before_the_test_does(self):
+        voice = discord_voice.Voice({**CONFIG, "rules": [{"match": "(", "who": ["dev"]}, {"who": 1}, {"match": "sprite", "who": ["designers"]}]})
+        assert voice.who([("home", "Unable to load Sprite: key")]) == [f"role:{ROLE}"]
+        assert voice.who([("home", "NullReferenceException")]) == [DEV] and voice.who([("boss", "")]) == [f"role:{ROLE}"]
+
+
+class TestSuspects:
+    RULES = find_suspects.rules_of({})
+
+    def run(self, history, number, rules=None, **values):
+        return [one["metric"] for one in find_suspects.compare({f"{name}|t|d": value for name, value in values.items()}, str(number), history, rules or self.RULES)]
+
+    def usual(self, **values):
+        history = {}
+        for number in range(6):
+            assert self.run(history, number, **values) == []
+        return history
+
+    def test_growth_is_reported_once(self):
+        history = self.usual(size=150)
+        assert self.run(history, 10, size=154) == [] and self.run(history, 11, size=170) == ["size"]
+        assert self.run(history, 11, size=170) == ["size"], "the same build again"
+        assert all(self.run(history, number, size=171) == [] for number in range(12, 40))
+        assert self.run(history, 40, size=190) == ["size"]
+
+    def test_growth_after_a_recovery_is_reported_again(self):
+        history = self.usual(size=150)
+        assert self.run(history, 10, size=170) == ["size"] and self.run(history, 11, size=150) == [] and self.run(history, 12, size=168) == ["size"]
+
+    def test_noisy_metric_needs_two_builds(self):
+        history = self.usual(fps=50)
+        assert self.run(history, 10, fps=35) == [] and self.run(history, 11, fps=50) == []
+        assert self.run(history, 12, fps=35) == [] and self.run(history, 12, fps=35) == [] and self.run(history, 13, fps=36) == ["fps"]
+        assert self.run(history, 14, fps=70) == [], "better is fine"
+
+    def test_limit_needs_no_history_and_is_said_once(self):
+        history = {}
+        assert self.run(history, 1, heat=44) == ["heat"] and self.run(history, 2, heat=44) == []
+
+    def test_project_changes_the_limits(self):
+        rules = find_suspects.rules_of({"suspects": {"size": {"percent": 1, "least": 1}, "memory": False}})
+        history = self.usual(size=150, memory=400)
+        assert self.run(history, 10, rules, size=153, memory=900) == ["size"]
+
+    def test_only_tests_that_passed_are_measured(self, tmp_path):
+        performance = {"frames": 900, "averageFps": 50, "memoryEndMb": 470, "hitches": 9}
+        given = suite(("start", "Pass", {"seconds": 14}), ("a", "Pass", {"performance": performance}), ("b", "Error", {"performance": performance}), ("c", "Pass", {"performance": {**performance, "frames": 9}}))
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/device.json").write_text('[{"temperature": 30}, {"temperature": 36}]')
+        assert find_suspects.measure(given, {"sizeMb": 149}, tmp_path) == {
+            "size||": 149, "load|start|Phone": 14, "memory|a|Phone": 470, "fps|a|Phone": 50, "hitches|a|Phone": 9, "memory|c|Phone": 470, "heat||Phone": 36}
+
+
+class TestReport:
+    def run(self, monkeypatch, tmp_path, given, suspects=None, config=None):
+        """Runs the script on made-up results; the requests that it sends."""
+        sent = []
+
+        def send(method, url, payload=None, files=(), token=None):
+            sent.append((method, url, payload))
+            return [{"id": "5", "embeds": [{"url": "https://run/1"}]}] if url.endswith("messages?limit=50") else {"channel_id": "9", "type": 0, "id": "77"}
+
+        (tmp_path / "suite.json").write_text(json.dumps(given), encoding="utf-8")
+        (tmp_path / "build.json").write_text('{"build": "7"}')
+        (tmp_path / "discord.json").write_text(json.dumps(config or CONFIG), encoding="utf-8")
+        if suspects:
+            (tmp_path / "suspects.json").write_text(json.dumps(suspects), encoding="utf-8")
+        monkeypatch.setattr(results, "send", send)
+        monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord/webhook")
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "token")
+        for name in ("DISCORD_QA_CHANNEL", "DISCORD_THREAD_ID", "GITHUB_STEP_SUMMARY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(sys, "argv", ["x", "--results", str(tmp_path), "--build", str(tmp_path / "build.json"), "--config", str(tmp_path / "discord.json"), "--run-url", "https://run/1"])
+        assert results.main() == 0
+        return sent
+
+    def test_clean_build_gets_a_tick_and_no_message(self, monkeypatch, tmp_path):
+        sent = self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})))
+        assert [method for method, _, _ in sent if method != "GET"] == ["PUT"] and "/channels/9/messages/5/reactions/" in sent[-1][1]
+
+    def test_project_can_ask_for_every_build(self, monkeypatch, tmp_path):
+        assert any(url.endswith("/threads") for _, url, _ in self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})), config={**CONFIG, "qa": {"report": "always"}}))
+
+    def test_suspicious_build_calls_the_owner_of_the_metric(self, monkeypatch, tmp_path):
+        config = {**CONFIG, "owners": {**CONFIG["owners"], "size": ["designers"]}}
+        sent = self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})), [{"metric": "size", "test": "", "text": "Build size: 150 → 170 MB (+13%)"}], config)
+        summary = next(payload for _, _, payload in sent if payload and "150 → 170" in json.dumps(payload, ensure_ascii=False))
+        assert summary["allowed_mentions"]["roles"] == [ROLE] and "SUSPICIOUS" in summary["embeds"][0]["title"]
 
 
 class TestMessages:

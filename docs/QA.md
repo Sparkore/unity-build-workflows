@@ -67,6 +67,25 @@ The bot: [discord.com/developers](https://discord.com/developers/applications) >
 
 **QA channel:** with `DISCORD_QA_CHANNEL` the threads are made there, text or forum. The bot makes its own webhook in it, once, with its name and picture, and still forwards the build's message from the build channel.
 
+## When there is a thread
+
+Only when somebody has to look: a test failed, or a figure got worse. A clean build gets a tick on CI's build message (the bot needs Add Reactions for it) and its summary on the run's page. `"qa": {"report": "always"}` in `.github/discord.json` brings back a thread for every build.
+
+**Suspicious** (`scripts/qa/find_suspects.py`) means worse than the median of the last builds, same test, same device, from the 6th build on:
+
+| Metric | Reported when | Builds in a row |
+|---|---|---|
+| `size` APK | +5% and 5 MB | 1 |
+| `fps` average of a test | -15% and 5 fps | 2 |
+| `hitches` frames over 100 ms | +50% and 5 | 2 |
+| `memory` Unity's, at the end of a test | +10% and 30 MB | 1 |
+| `load` from launch to the Home | +30% and 4 s | 2 |
+| `heat` battery | +15% and 4 °C, or over 43 °C | 1 |
+
+Change them in the project's `qa.json`: `"suspects": { "size": { "percent": 3, "max": 180 }, "hitches": false }`. A change is reported once, then it is the new normal. The history is `_qa-history` in the runner's work folder; deleting it starts again.
+
+An emulator shows changes of frame rate, not what a phone reaches, and its temperature never changes. Heat needs a phone. Battery drain is not measured: a phone on USB is charging.
+
 ## Release builds
 
 A store build has no debug code, so the bot cannot play it. Build the same commit once more as a development APK and give that to `qa-android.yml`.

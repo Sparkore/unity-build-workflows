@@ -20,7 +20,9 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
   Off until the `QA_DEVICES` variable is set. `DISCORD_QA_CHANNEL` puts the threads in a channel of their own. `scripts/qa/setup_qa.py` checks a project's set-up,
   `scripts/qa/setup_emulators.ps1` lets a runner service start emulators. docs/QA.md. `fetch_submodules_ssh.sh` can now run
   any command with the submodule credentials.
-- **Tone and mentions on Discord.** Optional sections `voice`, `people` and `owners` in
+- **QA reports only what needs a look.** No thread for a clean build. `find_suspects.py` compares APK size,
+  frame rate, memory, start time and heat with the builds before (history on the runner PC).
+- **Tone and mentions on Discord.** Optional sections `voice`, `people`, `owners` and `rules` in
   `.github/discord.json`: a line in the team's tone (vi, en or your own) on build and QA messages, and
   the people to call when a build or a test fails. Without them the messages are unchanged.
 
