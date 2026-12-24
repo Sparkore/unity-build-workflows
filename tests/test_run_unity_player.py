@@ -74,6 +74,18 @@ def test_player_builder_contract_env(editor):
     assert envs["ANDROID_APP_BUNDLE"] == "", "an inherited flag must not turn an APK build into an AAB"
 
 
+def test_the_unity_mcp_plugin_is_off_unless_the_caller_turns_it_on(tmp_path):
+    fake, seen = tmp_path / "Unity", tmp_path / "seen"
+    fake.write_text(f'#!/bin/sh\nprintf "%s" "$UNITY_MCP_DISABLE" > "{seen}"\n')
+    fake.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "UNITY_MCP_DISABLE"}
+    for extra, expected in (({}, "1"), ({"UNITY_MCP_DISABLE": "0"}, "0")):
+        subprocess.run(["bash", str(SCRIPT), "--platform", "Android", "--project", "p"],
+                       capture_output=True, text=True, cwd=tmp_path, check=True,
+                       env=dict(env, UNITY_EDITOR=str(fake), **extra))
+        assert seen.read_text() == expected
+
+
 def test_addressables_only(editor):
     _, argv, _ = run(editor, "--addressables-only", "--platform", "Android", "--project", "p",
                      "--addressables-method", "Toolkit.AddressableBuilder.Build", "--log-file", "pre.log")
