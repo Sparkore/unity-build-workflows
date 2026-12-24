@@ -12,6 +12,8 @@ Environment:
 Discord lets a webhook make threads in forum channels only. In a text channel the bot makes the thread, and forwards the message in
 which CI announced the build (found by --run-url); the webhook posts everything else. Without the bot the build is posted again.
 A clean run posts nothing ("qa": {"report": "always"} in the config changes that): a thread means that somebody has to look.
+A suite can have its own rule: "suites": {"balance": {"report": "always", "who": ["gd"]}} brings a thread every time and calls these people.
+Tables and notes that the tests leave in their plan's folder (*.csv, *-summary.txt) come right after the summary.
 suspects.json of find_suspects.py, when it is there, makes a run worth a thread although every test passed.
 --config: the tone of the messages and who is called when a test fails (scripts/common/discord_voice.py).
 The summary also goes to the run's page on GitHub (GITHUB_STEP_SUMMARY). No artifact and no cache is used.
@@ -248,6 +250,30 @@ def failed_picture(suite, folder):
     return []
 
 
+def tables_of(folder):
+    """(text, files) of what the tests of a plan left for people: the text of *-summary.txt, and the tables and notes themselves."""
+    text = "\n\n".join(path.read_text(encoding="utf-8-sig", errors="replace").strip() for path in sorted(folder.glob("*-summary.txt")))
+    return text, [*sorted(folder.glob("*.csv")), *sorted(folder.glob("*-findings.txt"))]
+
+
+def table_messages(plan, folder):
+    """The tables of one plan, for who reads figures and not logs."""
+    text, paths = tables_of(folder)
+    files = [(path.name, path.read_bytes()) for path in paths if 0 < path.stat().st_size <= MAX_FILE]
+    if text or files:
+        yield {"embeds": [{"title": cut(f"📊 {plan['name']}", 200), "color": GREY, "description": cut(text, 4000) or "Tables"}]}, files[:FILES_PER_MESSAGE]
+    for start in range(FILES_PER_MESSAGE, len(files), FILES_PER_MESSAGE):
+        yield {"content": f"`{plan['name']}`, more tables"}, files[start:start + FILES_PER_MESSAGE]
+
+
+def drive_link(folder):
+    """The run's folder in Google Drive (upload_results_drive.py), or ''."""
+    try:
+        return json.loads((folder / "drive.json").read_text(encoding="utf-8"))["url"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 def device_fields(suite, folder):
     """One field per device: which plans it played, how long each took, and how the game ran there."""
     fields = []
@@ -309,10 +335,12 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
     embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{len(cases)}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
              "description": "\n\n".join(filter(None, parts)),
              "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
+    if folder and drive_link(folder):
+        embed["fields"].insert(1, {"name": "Kept in", "value": f"[Google Drive]({drive_link(folder)})", "inline": True})
     if run_url:
         embed["url"] = run_url
     topics = [*failed_topics(suite), *(one["metric"] for one in suspects)]
-    called, allowed = mentions(voice.who(topics, logins) if topics else [])
+    called, allowed = mentions(dict.fromkeys([*(voice.who(topics, logins) if topics else []), *voice.readers(suite["suite"])]))
     return {"content": " ".join(filter(None, [voice.line(event_of(suite), seed), called])), "embeds": [embed], "allowed_mentions": allowed}
 
 
@@ -405,7 +433,7 @@ def main():
         return 0
 
     thread = Thread(webhook, token, os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run, channel)
-    if suite["passed"] and not suite["suspects"] and not voice.reports_always:
+    if suite["passed"] and not suite["suspects"] and not voice.reports_clean(suite["suite"]):
         thread.mark_clean(args.run_url, build.get("build", ""))
         print("Nothing found: no thread on Discord, the summary is on the run's page")
         return 0
@@ -415,6 +443,9 @@ def main():
     if picture_of_failure:
         summary["embeds"][0]["image"] = {"url": f"attachment://{picture_of_failure[0][0]}"}
     thread.post(summary, picture_of_failure)
+    for plan in suite["plans"]:
+        for payload, files in table_messages(plan, args.results / plan["name"]):
+            thread.post(payload, files)
     # What failed comes first; the rest in the order of the suite.
     for plan in sorted(suite["plans"], key=lambda plan: plan["passed"]):
         folder = args.results / plan["name"]

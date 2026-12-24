@@ -12,7 +12,7 @@ build ──> Firebase App Distribution ──> qa-android.yml on the PC with th
 | The game's scenarios and `qa.json` (suites) | the game's repository |
 | CI job, Firebase download, Discord, set-up scripts | here: `qa-android.yml`, `scripts/qa/` |
 
-In Discord: a thread for the build with the build itself, the summary, then one message per test, the failed ones first, with its time, FPS, memory, last steps, errors, pictures and log. The summary says what broke (step, device, line of code, who is called) with the picture of that moment, what passed but was odd (`Warn` of the bot, e.g. a tap that got lost), what passed, and which device played which plans. A crash or a hang adds the device's log. The summary is also on the run's page. Nothing is stored in GitHub artifacts or caches.
+In Discord: a thread for the build with the build itself, the summary, then one message per test, the failed ones first, with its time, FPS, memory, last steps, errors, pictures and log. The summary says what broke (step, device, line of code, who is called) with the picture of that moment, what passed but was odd (`Warn` of the bot, e.g. a tap that got lost), what passed, and which device played which plans. A crash or a hang adds the device's log. The summary is also on the run's page. Nothing is stored in GitHub artifacts or caches; to keep the results, see [Results in Google Drive](#results-in-google-drive).
 
 **Several devices** are played at the same time and give one report. The plans of the suite wait in one queue; a device that is free takes the next. So each plan is played once, on one device, and two devices take about half the time; they do not repeat each other's tests. A device that is lost gives its plan back to the queue. When the queue is empty `qa.py` writes one `suite.json` with all plans, their device and their time, and the report is made from it. Put the longest plan first in `qa.json`.
 
@@ -37,6 +37,7 @@ Set these at organization level (**Settings > Secrets and variables > Actions**)
 | `DISCORD_BOT_TOKEN` | secret, optional | only when the build channel is not a forum, see below |
 | `DISCORD_QA_CHANNEL` | variable, optional | ID of the channel for the QA threads, needs the bot. Empty = the build channel |
 | `QA_DEVICES` | variable | adb serials, separated by commas. Empty = no QA |
+| `QA_DRIVE_FOLDER` | variable, optional | link or ID of the Google Drive folder where every run is kept, see [below](#results-in-google-drive) |
 | `QA_RUNNER` | variable, optional | labels of the PC when they are not `["self-hosted","Windows"]` |
 
 An organization secret of a free plan does not reach private repositories: set it per repository there.
@@ -72,6 +73,35 @@ The bot: [discord.com/developers](https://discord.com/developers/applications) >
 ## When there is a thread
 
 Only when somebody has to look: a test failed, or a figure got worse. A clean build gets a tick on CI's build message (the bot needs Add Reactions for it) and its summary on the run's page. `"qa": {"report": "always"}` in `.github/discord.json` brings back a thread for every build.
+
+A suite can have its own rule. Tests that make figures and not only pass or fail are read every time, by the same people:
+
+```json
+"qa": { "report": "issues", "suites": { "balance": { "report": "always", "who": ["designers"] } } }
+```
+
+`who` are names of `people`; they are called in every report of the suite, also when all is fine.
+
+**Tables:** whatever a test leaves in its plan's folder for people is posted right after the summary: the text of `*-summary.txt`, and `*.csv` and `*-findings.txt` as files.
+
+## Results in Google Drive
+
+Discord is for the day, Drive for looking back. With the variable `QA_DRIVE_FOLDER` every run is kept, also a clean one that has no thread, and the summary on Discord links to it:
+
+```
+<QA_DRIVE_FOLDER> / Development 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, results.zip (logs, pictures, everything)
+```
+
+A build that is played again gets another folder next to the first. Nothing is overwritten and nothing is deleted: clean up by hand.
+
+Set it up once:
+
+1. A folder in a **shared drive** (a service account has no space of its own).
+2. Share it with the service account of `FIREBASE_SERVICE_ACCOUNT_JSON` (its `client_email`, ends in `iam.gserviceaccount.com`) as **Content manager**. A shared drive that is closed to people outside the organization refuses that: a manager of the drive has to allow it.
+3. Turn on the **Google Drive API** in the account's Google Cloud project.
+4. `gh variable set QA_DRIVE_FOLDER -R <owner/repo> -b <link of the folder>`
+
+The account can then change everything in this folder and nothing else in the drive. When something is missing, the run has a warning with the account's e-mail; the tests and the Discord report go on.
 
 **Suspicious** (`scripts/qa/find_suspects.py`) means worse than the median of the last builds, same test, same device, from the 6th build on:
 

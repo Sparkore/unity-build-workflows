@@ -183,6 +183,19 @@ jobs:
           python3 .qa/toolkit/scripts/qa/find_suspects.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json \
             --config ".qa/game/$PROJECT/qa.json" --history "$work/_qa-history/$GITHUB_REPOSITORY/$ENVIRONMENT-$SUITE.json"
 
+      # Off while the QA_DRIVE_FOLDER variable is empty. A failed upload is a warning. docs/QA.md, "Results in Google Drive".
+      - name: Keep the results in Google Drive
+        if: ${{ !cancelled() && vars.QA_DRIVE_FOLDER != '' }}
+        continue-on-error: true
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          QA_DRIVE_FOLDER: ${{ vars.QA_DRIVE_FOLDER }}
+          TITLE: ${{ inputs.title || inputs.environment }}
+          PROJECT: ${{ inputs.project-path }}
+        run: |
+          python3 .qa/toolkit/scripts/qa/upload_results_drive.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json --folder "$QA_DRIVE_FOLDER" \
+            --title "$TITLE" --run "$RUN" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
       - name: Post to Discord
         if: ${{ !cancelled() }}
         env:

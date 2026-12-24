@@ -142,6 +142,10 @@ def check_github(repo, report, apply, devices):
         report.ok("secret DISCORD_BOT_TOKEN")
     else:
         report.note("no secret DISCORD_BOT_TOKEN: fine when the build channel is a forum; in a text channel every build shares one thread")
+    if "QA_DRIVE_FOLDER" in variables:
+        report.ok("variable QA_DRIVE_FOLDER")
+    else:
+        report.note(f"no variable QA_DRIVE_FOLDER: the results are not kept in Google Drive (docs/QA.md). Keep them: gh variable set QA_DRIVE_FOLDER -R {repo} -b <folder link>")
     if "DISCORD_QA_CHANNEL" in variables:
         report.ok("variable DISCORD_QA_CHANNEL")
     else:

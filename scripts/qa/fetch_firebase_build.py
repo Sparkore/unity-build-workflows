@@ -23,10 +23,10 @@ def openssl():
     return found
 
 
-def access_token(account):
+def access_token(account, scope="https://www.googleapis.com/auth/cloud-platform"):
     """Google's login of a service account: a signed statement is exchanged for a token of one hour."""
     now = int(time.time())
-    claims = {"iss": account["client_email"], "scope": "https://www.googleapis.com/auth/cloud-platform", "aud": account["token_uri"], "iat": now, "exp": now + 3600}
+    claims = {"iss": account["client_email"], "scope": scope, "aud": account["token_uri"], "iat": now, "exp": now + 3600}
     text = encode(b'{"alg":"RS256","typ":"JWT"}') + b"." + encode(json.dumps(claims).encode())
     handle, key = tempfile.mkstemp()
     try:
