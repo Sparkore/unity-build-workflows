@@ -10,6 +10,11 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+### Changed
+
+- **Unity-MCP is off in native builds and tests.** `run_unity_player.sh` sets `UNITY_MCP_DISABLE=1`, the plugin's own
+  switch: it rewrote its scripting defines at every editor start, so all C# compiled again. `UNITY_MCP_DISABLE=0` keeps it on.
+
 ### Added
 
 - **QA bot after a build (Android).** `qa-android.yml` takes the APK from Firebase App
