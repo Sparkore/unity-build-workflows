@@ -1,7 +1,9 @@
 """The QA job: tone and mentions, the Discord messages, the set-up check and the wiring of the workflow."""
 import json
+import io
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ import fetch_firebase_build  # noqa: E402
 import find_suspects  # noqa: E402
 import post_results_discord as results  # noqa: E402
 import setup_qa  # noqa: E402
+import upload_results_drive as drive  # noqa: E402
 
 DEV, ROLE = "100000000000000001", "100000000000000002"
 CONFIG = {
@@ -141,11 +144,99 @@ class TestReport:
     def test_project_can_ask_for_every_build(self, monkeypatch, tmp_path):
         assert any(url.endswith("/threads") for _, url, _ in self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})), config={**CONFIG, "qa": {"report": "always"}}))
 
+    def test_suite_can_be_reported_every_time_to_its_readers(self, monkeypatch, tmp_path):
+        config = {**CONFIG, "qa": {"report": "issues", "suites": {"balance": {"report": "always", "who": ["designers"]}, "broken": 3}}}
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/campaign-play.csv").write_text("a,b")
+        (tmp_path / "plan/campaign-play-summary.txt").write_text("27 of 30 chapters", encoding="utf-8")
+        (tmp_path / "drive.json").write_text('{"url": "https://drive/1"}')
+        clean = suite(("a", "Pass", {}))
+        posts = [payload for _, _, payload in self.run(monkeypatch, tmp_path, {**clean, "suite": "balance"}, config=config) if payload and "embeds" in payload]
+        assert posts[0]["allowed_mentions"]["roles"] == [ROLE] and f"<@&{ROLE}>" in posts[0]["content"] and "https://drive/1" in json.dumps(posts[0])
+        assert "27 of 30 chapters" in posts[1]["embeds"][0]["description"]
+        assert not any(url.endswith("/threads") for _, url, _ in self.run(monkeypatch, tmp_path, clean, config=config)), "the other suites stay silent"
+
     def test_suspicious_build_calls_the_owner_of_the_metric(self, monkeypatch, tmp_path):
         config = {**CONFIG, "owners": {**CONFIG["owners"], "size": ["designers"]}}
         sent = self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})), [{"metric": "size", "test": "", "text": "Build size: 150 → 170 MB (+13%)"}], config)
         summary = next(payload for _, _, payload in sent if payload and "150 → 170" in json.dumps(payload, ensure_ascii=False))
         assert summary["allowed_mentions"]["roles"] == [ROLE] and "SUSPICIOUS" in summary["embeds"][0]["title"]
+
+
+class TestTables:
+    def test_only_what_is_for_people_is_posted(self, tmp_path):
+        for name in ("a.csv", "perk-findings.txt", "logcat.txt", "crash-0.txt", "result.json", "empty.csv"):
+            (tmp_path / name).write_text("" if name == "empty.csv" else "x")
+        (_, files), = results.table_messages({"name": "perks"}, tmp_path)
+        assert [name for name, _ in files] == ["a.csv", "perk-findings.txt"]
+
+    def test_a_plan_without_tables_says_nothing(self, tmp_path):
+        assert list(results.table_messages({"name": "home"}, tmp_path)) == [] and list(results.table_messages({"name": "home"}, tmp_path / "gone")) == []
+
+    def test_many_tables_go_on_in_further_messages(self, tmp_path):
+        for number in range(12):
+            (tmp_path / f"{number:02}.csv").write_text("x")
+        assert [len(files) for _, files in results.table_messages({"name": "p"}, tmp_path)] == [10, 2]
+
+
+class TestDrive:
+    """A made-up Google Drive: folders and files in memory."""
+
+    def upload(self, monkeypatch, tmp_path, fail=None, runs=("1-1",)):
+        files, uploads = {}, {}
+
+        class Answer(io.BytesIO):
+            headers = {}
+
+        def urlopen(request, timeout):
+            assert request.headers["Authorization"] == "Bearer token" and ("supportsAllDrives=true" in request.full_url or request.method == "PUT")
+            if fail:
+                raise drive.urllib.error.HTTPError(request.full_url, fail, "", {}, io.BytesIO(b"File not found"))
+            if request.method == "GET":
+                query = drive.urllib.parse.parse_qs(drive.urllib.parse.urlparse(request.full_url).query)["q"][0]
+                return Answer(json.dumps({"files": [{"id": key, "webViewLink": f"https://drive/{key}"} for key, one in files.items() if f"name = '{one['name']}' and '{one['parents'][0]}' in" in query]}).encode())
+            if request.method == "PUT":
+                uploads[request.full_url]["data"] = request.data
+                return Answer(b"{}")
+            about, key = json.loads(request.data), f"f{len(files) + len(uploads)}"
+            if "uploadType" in request.full_url:
+                uploads[f"https://up/{key}"] = {**about, "kind": request.headers["X-upload-content-type"]}
+                answer = Answer(b"")
+                answer.headers = {"Location": f"https://up/{key}"}
+                return answer
+            files[key] = about
+            return Answer(json.dumps({"id": key, "webViewLink": f"https://drive/{key}"}).encode())
+
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/campaign-play.csv").write_text("a,b")
+        (tmp_path / "plan/campaign-play-summary.txt").write_text("27 of 30", encoding="utf-8")
+        (tmp_path / "suite.json").write_text(json.dumps(suite(("a", "Pass", {}))), encoding="utf-8")
+        build = tmp_path.parent / f"{tmp_path.name}-build.json"
+        build.write_text('{"version": "1.0", "build": "7"}')
+        monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT_JSON", '{"client_email": "ci@project", "project_id": "project"}')
+        monkeypatch.setattr(drive, "access_token", lambda account, scope: "token")
+        monkeypatch.setattr(drive.urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(drive.time, "sleep", lambda seconds: None)
+        for run in runs:
+            monkeypatch.setattr(sys, "argv", ["x", "--results", str(tmp_path), "--build", str(build), "--folder", "https://drive.google.com/drive/folders/ROOT?usp=sharing", "--title", "Development", "--run", run])
+            assert drive.main() == 0
+        return files, list(uploads.values())
+
+    def test_one_folder_for_a_build_and_one_in_it_for_each_run(self, monkeypatch, tmp_path):
+        files, uploads = self.upload(monkeypatch, tmp_path, runs=("1-1", "2-1"))
+        assert [(one["name"], one["parents"]) for one in files.values()] == [("Development 1.0 (7)", ["ROOT"]), ("PASS smoke #1-1", ["f0"]), ("PASS smoke #2-1", ["f0"])]
+        assert [one["name"] for one in uploads] == ["Report", "campaign-play", "results.zip"] * 2
+
+    def test_report_and_tables_open_in_google(self, monkeypatch, tmp_path):
+        _, (report, table, archive) = self.upload(monkeypatch, tmp_path)
+        assert report["mimeType"] == drive.DOC and "27 of 30" in report["data"].decode() and table["mimeType"] == drive.SHEET and table["kind"] == "text/csv"
+        assert "mimeType" not in archive and "plan/campaign-play.csv" in zipfile.ZipFile(io.BytesIO(archive["data"])).namelist()
+        assert "https://drive/" in results.drive_link(tmp_path)
+
+    @pytest.mark.parametrize("status", [404, 503])
+    def test_closed_folder_is_a_warning_that_says_who_needs_access(self, monkeypatch, tmp_path, capsys, status):
+        self.upload(monkeypatch, tmp_path, fail=status)
+        assert "::warning" in (text := capsys.readouterr().out) and "ci@project" in text and results.drive_link(tmp_path) == ""
 
 
 class TestMessages:
@@ -348,6 +439,10 @@ class TestWiring:
     def test_git_bash_comes_before_every_bash_step(self):
         steps = self.load(".github/workflows/qa-android.yml")["jobs"]["qa"]["steps"]
         assert "GITHUB_PATH" in steps[0]["run"] and steps[0]["shell"] == "powershell"
+
+    def test_drive_comes_before_discord_which_links_to_it(self):
+        names = [step.get("name") for step in self.load(".github/workflows/qa-android.yml")["jobs"]["qa"]["steps"]]
+        assert names.index("Compare with earlier builds") < names.index("Keep the results in Google Drive") < names.index("Post to Discord")
 
     def test_no_artifact_and_no_cache(self):
         text = (ROOT / ".github/workflows/qa-android.yml").read_text(encoding="utf-8")

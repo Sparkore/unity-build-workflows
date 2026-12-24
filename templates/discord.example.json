@@ -28,5 +28,8 @@
   "rules": [
     { "match": "blueprint|\\.csv", "who": ["designers"] }
   ],
-  "qa": { "report": "issues" }
+  "qa": {
+    "report": "issues",
+    "suites": { "balance": { "report": "always", "who": ["designers"] } }
+  }
 }

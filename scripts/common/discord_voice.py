@@ -80,6 +80,8 @@ class Voice:
             except (KeyError, TypeError, re.error) as error:
                 print(f"::warning title=Discord config::A rule cannot be used: {rule} ({error})", file=sys.stderr)
         self.reports_always = section("qa").get("report") == "always"
+        suites = section("qa").get("suites")
+        self.suites = {name: one for name, one in suites.items() if isinstance(one, dict)} if isinstance(suites, dict) else {}
 
     @classmethod
     def load(cls, path):
@@ -98,6 +100,15 @@ class Voice:
         lines = self.lines.get(event) if self.is_fun else None
         return random.Random(f"{event}:{seed}").choice(lines) if lines else ""
 
+    def reports_clean(self, suite):
+        """Is a run of this suite worth a thread when nothing was found?"""
+        return self.suites.get(suite, {}).get("report", "always" if self.reports_always else "") == "always"
+
+    def readers(self, suite):
+        """Discord IDs of who is called for every report of this suite, also a clean one."""
+        names = self.suites.get(suite, {}).get("who", [])
+        return self.ids(names if isinstance(names, list) else [names])
+
     def who(self, topics, logins=()):
         """Discord IDs ('123' or 'role:123') to call for failed topics, and for these GitHub logins. A topic is a test id, a metric or
         'build', or a pair of it and the text of its error."""
@@ -106,6 +117,10 @@ class Voice:
             topic, text = topic if isinstance(topic, tuple) else (topic, "")
             entry = next((who for pattern, who in self.rules if text and pattern.search(text)), None) or self.owners.get(topic, self.owners.get("*", []))
             names += entry if isinstance(entry, list) else [entry]
+        return self.ids(names)
+
+    def ids(self, names):
+        """The IDs behind these names of `people`; what is none is left out."""
         found = (self.people.get(str(name).lower(), str(name)) for name in names)
         return list(dict.fromkeys(value for value in found if ID.match(value)))
 
