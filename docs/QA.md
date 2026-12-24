@@ -12,7 +12,9 @@ build ──> Firebase App Distribution ──> qa-android.yml on the PC with th
 | The game's scenarios and `qa.json` (suites) | the game's repository |
 | CI job, Firebase download, Discord, set-up scripts | here: `qa-android.yml`, `scripts/qa/` |
 
-In Discord: a thread for the build with the build itself, the summary, then one message per test with its time, FPS, memory, errors, pictures and log. A crash or a hang adds the device's log. The summary is also on the run's page. Nothing is stored in GitHub artifacts or caches.
+In Discord: a thread for the build with the build itself, the summary, then one message per test, the failed ones first, with its time, FPS, memory, last steps, errors, pictures and log. The summary says what broke (step, device, line of code, who is called) with the picture of that moment, what passed but was odd (`Warn` of the bot, e.g. a tap that got lost), what passed, and which device played which plans. A crash or a hang adds the device's log. The summary is also on the run's page. Nothing is stored in GitHub artifacts or caches.
+
+**Several devices** are played at the same time and give one report. The plans of the suite wait in one queue; a device that is free takes the next. So each plan is played once, on one device, and two devices take about half the time; they do not repeat each other's tests. A device that is lost gives its plan back to the queue. When the queue is empty `qa.py` writes one `suite.json` with all plans, their device and their time, and the report is made from it. Put the longest plan first in `qa.json`.
 
 A red QA job means that a test failed. The build was delivered before and does not change.
 
