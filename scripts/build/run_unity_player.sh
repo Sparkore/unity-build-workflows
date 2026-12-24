@@ -98,6 +98,12 @@ echo "Unity binary: ${EDITOR}"
 # sees them; Unity's arguments are its own, not paths to translate.
 export MSYS2_ARG_CONV_EXCL='*'
 
+# The Unity-MCP plugin (com.ivanmurzak.unity.mcp) is for people at an Editor.
+# Left on, it rewrites its scripting defines each time the editor starts, and
+# every C# assembly compiles again. This is the plugin's own switch; projects
+# without the plugin ignore it. UNITY_MCP_DISABLE=0 leaves it on.
+export UNITY_MCP_DISABLE="${UNITY_MCP_DISABLE:-1}"
+
 # run_unity LOG ARGS... -- run the editor, following LOG into the step output.
 # Returns Unity's exit code.
 run_unity() {
