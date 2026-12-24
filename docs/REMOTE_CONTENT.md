@@ -164,6 +164,11 @@ _staging/{releaseId}/{platform}/{project}/{platform}/assets/{releaseId}/...   th
 _staging/{releaseId}/{platform}/staged.json                                   marker: project, platform, kind, report, files (written last)
 ```
 
+**The data of an app build.** With `embed-assets` the app embeds a data release that Unity builds in seconds anyway.
+`content-data-release-id` (`d-…`) keeps it and stages it next to the Assets, so a changed blueprint needs no data job of
+its own (which starts Unity again on every platform). Pass both ids, comma-separated, as `release-id` to
+`publish-content.yml`. It needs a Core whose `RemoteContentBuilder` knows `-contentDataReleaseId`, and `direct`.
+
 `_staging/` sits outside `{project}/`, which is what the hub lists, so a staged build is
 never a version. Numbering, the asset schema check and the hub registration stay in the
 publish job, once for every platform.

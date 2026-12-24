@@ -184,6 +184,14 @@ on:
         default: ''
         type: string
 
+      content-data-release-id:
+        description: |
+          Player builds with embed-assets: the id (d-YYYYMMDD-HHMMSS-xxxxxx, one for every platform) under which the data the app
+          embeds is kept and handed over with the Assets, so no data build of its own is needed. Empty = the data is not published.
+        required: false
+        default: ''
+        type: string
+
       content-data-version:
         description: "Data release (remote-content: data): the blueprint data version to build; empty = the project's active one."
         required: false
@@ -1443,6 +1451,7 @@ jobs:
       # One Assets release id for every player of the run (empty = each job makes its own):
       # with content-transfer direct, publish-content.yml finds the staged content by it.
       content-release-id:  ${{ inputs.embed-assets && inputs.remote-content != 'data' && inputs.content-release-id || '' }}
+      content-data-release-id: ${{ inputs.embed-assets && inputs.remote-content != 'data' && inputs.content-data-release-id || '' }}
       content-targets:     ${{ inputs.content-targets }}
       android-export-type: ${{ needs.resolve-config.outputs.android-export-type }}
       toolkit-ref:         ${{ needs.resolve-config.outputs.toolkit-ref }}

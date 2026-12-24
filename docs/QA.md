@@ -91,10 +91,18 @@ A suite can have its own rule. Tests that make figures and not only pass or fail
 Discord is for the day, Drive for looking back. With the variable `QA_DRIVE_FOLDER` every run is kept, also a clean one that has no thread, and the summary on Discord links to it:
 
 ```
-<QA_DRIVE_FOLDER> / Development 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, a folder per failed test (pictures in order, log.txt), results.zip (everything)
+<QA_DRIVE_FOLDER> / Staging / Staging 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, a folder per failed test (pictures in order, log.txt), results.zip (everything)
 ```
 
-A build that is played again gets another folder next to the first. Nothing is overwritten and nothing is deleted: clean up by hand.
+Each environment has its folder (Development, Staging, Production). A build that is played again gets another folder next to the first; nothing is overwritten.
+
+**Old builds** go away by themselves when `discord.json` says after how many days, per environment; one without a number is kept for good:
+
+```json
+"qa": { "keepDays": { "development": 14, "staging": 60 } }
+```
+
+After each run the environment's builds that are older go to the bin of the shared drive, where Google deletes them after 30 days, so a mistake can be undone. Only folders that the job made itself are touched (they carry a mark that nobody sees). The newest five always stay. To keep a build, put `KEEP` in the name of its folder.
 
 Set it up once:
 

@@ -174,6 +174,14 @@ class TestTables:
     def test_a_plan_without_tables_says_nothing(self, tmp_path):
         assert list(results.table_messages({"name": "home"}, tmp_path)) == [] and list(results.table_messages({"name": "home"}, tmp_path / "gone")) == []
 
+    def test_with_drive_only_pictures_are_attached(self, tmp_path):
+        for name in ("a.csv", "a-summary.txt", "crash-0.txt", "hang-0.png", "logcat.txt"):
+            (tmp_path / name).write_text("x")
+        assert [files for _, files in results.table_messages({"name": "perks"}, tmp_path, True)] == [[]]
+        plan = {"name": "perks", "device": "Phone", "problems": ["Launch 0: the game died"]}
+        assert [name for name, _ in results.problem_message(plan, tmp_path, True)[1]] == ["hang-0.png"]
+        assert len(results.problem_message(plan, tmp_path)[1]) == 3
+
     def test_many_tables_go_on_in_further_messages(self, tmp_path):
         for number in range(12):
             (tmp_path / f"{number:02}.csv").write_text("x")
@@ -183,7 +191,9 @@ class TestTables:
 class TestDrive:
     """A made-up Google Drive: folders and files in memory."""
 
-    def upload(self, monkeypatch, tmp_path, fail=None, runs=("1-1",), given=None):
+    binned = []
+
+    def upload(self, monkeypatch, tmp_path, fail=None, runs=("1-1",), given=None, more=(), builds=()):
         files, uploads = {}, {}
 
         class Answer(io.BytesIO):
@@ -195,7 +205,12 @@ class TestDrive:
                 raise drive.urllib.error.HTTPError(request.full_url, fail, "", {}, io.BytesIO(b"File not found"))
             if request.method == "GET":
                 query = drive.urllib.parse.parse_qs(drive.urllib.parse.urlparse(request.full_url).query)["q"][0]
+                if "appProperties has" in query:
+                    return Answer(json.dumps({"files": list(builds)}).encode())
                 return Answer(json.dumps({"files": [{"id": key, "webViewLink": f"https://drive/{key}"} for key, one in files.items() if f"name = '{one['name']}' and '{one['parents'][0]}' in" in query]}).encode())
+            if request.method == "PATCH":
+                self.binned.append((request.full_url.split("?")[0].split("/")[-1], json.loads(request.data)))
+                return Answer(b"{}")
             if request.method == "PUT":
                 uploads[request.full_url]["data"] = request.data
                 return Answer(b"{}")
@@ -221,7 +236,7 @@ class TestDrive:
         monkeypatch.setattr(drive.urllib.request, "urlopen", urlopen)
         monkeypatch.setattr(drive.time, "sleep", lambda seconds: None)
         for run in runs:
-            monkeypatch.setattr(sys, "argv", ["x", "--results", str(tmp_path), "--build", str(build), "--folder", "https://drive.google.com/drive/folders/ROOT?usp=sharing", "--title", "Development", "--run", run])
+            monkeypatch.setattr(sys, "argv", ["x", "--results", str(tmp_path), "--build", str(build), "--folder", "https://drive.google.com/drive/folders/ROOT?usp=sharing", "--title", "Development", "--run", run, *more])
             assert drive.main() == 0
         return files, list(uploads.values())
 
@@ -235,6 +250,21 @@ class TestDrive:
         assert report["mimeType"] == drive.DOC and "27 of 30" in report["data"].decode() and table["mimeType"] == drive.SHEET and table["kind"] == "text/csv"
         assert "mimeType" not in archive and "plan/campaign-play.csv" in zipfile.ZipFile(io.BytesIO(archive["data"])).namelist()
         assert "https://drive/" in results.drive_link(tmp_path)
+
+    def test_each_environment_has_its_folder(self, monkeypatch, tmp_path):
+        files, _ = self.upload(monkeypatch, tmp_path, more=("--environment", "staging"))
+        assert [(one["name"], one["parents"], one.get("appProperties")) for one in files.values()] == [
+            ("Staging", ["ROOT"], None), ("Development 1.0 (7)", ["f0"], drive.OURS), ("PASS smoke #1-1", ["f1"], None)]
+
+    @pytest.mark.parametrize("environment, binned", [("staging", ["b7", "b9"]), ("production", []), ("development", [])])
+    def test_old_builds_go_to_the_bin(self, monkeypatch, tmp_path, environment, binned):
+        now = drive.datetime.datetime.now(drive.datetime.timezone.utc)
+        builds = [{"id": f"b{i}", "name": f"Staging ({i})" + (" KEEP" if i == 8 else ""), "createdTime": (now - drive.datetime.timedelta(days=10 * i)).strftime("%Y-%m-%dT%H:%M:%S.000Z")} for i in (3, 9, 1, 2, 7, 8, 5, 6)]
+        config = tmp_path.parent / f"{tmp_path.name}-discord.json"
+        config.write_text('{"qa": {"keepDays": {"staging": 60, "development": "soon"}}}')
+        self.binned.clear()
+        self.upload(monkeypatch, tmp_path, more=("--environment", environment, "--config", str(config)), builds=builds)
+        assert sorted(key for key, _ in self.binned) == binned and all(about == {"trashed": True} for _, about in self.binned)
 
     def test_a_failed_test_gets_a_folder_with_its_pictures(self, monkeypatch, tmp_path):
         given = suite(("ok", "Pass", {"screenshots": ["0.jpg"]}), ("bad", "Fail", {"screenshots": ["1.jpg", "gone.jpg", "2.jpg"]}))

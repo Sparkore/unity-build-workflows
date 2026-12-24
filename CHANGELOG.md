@@ -36,7 +36,12 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 - **The QA report on Discord is short.** A summary with one sentence per failure, then one message per failure with one picture;
   tests that passed get none. The bot's messages are put in plain words (`report_words.py`, en / vi). Tests that could not run are
   grouped under their reason. Every picture and log of a failed test is in a Drive folder of its own, linked from its message.
-  The summary says which remote Assets and data were played.
+  The summary says which remote Assets and data were played. With Drive, Discord gets pictures of failures only.
+- **QA results in Drive by environment, old ones tidied up.** A folder each for Development, Staging and Production.
+  `qa.keepDays` in `discord.json` moves builds older than that to the drive's bin. docs/QA.md.
+- **An app build can publish its data.** `content-data-release-id` keeps the data release that the app embeds and stages it
+  with the Assets: no second Unity start per platform for a changed blueprint. `fetch-staged` reports a platform as missing
+  when one of its lines did not come. docs/REMOTE_CONTENT.md.
 - **Tone and mentions on Discord.** Optional sections `voice`, `people`, `owners` and `rules` in
   `.github/discord.json`: a line in the team's tone (vi, en or your own) on build and QA messages, and
   the people to call when a build or a test fails. Without them the messages are unchanged.

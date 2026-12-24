@@ -258,9 +258,10 @@ def tables_of(folder):
     return text, [*sorted(folder.glob("*.csv")), *sorted(folder.glob("*-findings.txt"))]
 
 
-def table_messages(plan, folder):
-    """The tables of one plan, for who reads figures and not logs."""
+def table_messages(plan, folder, is_kept=False):
+    """What the tests of a plan say about their tables, and the tables themselves unless Drive has them (as Sheets)."""
     text, paths = tables_of(folder)
+    paths = [] if is_kept else paths
     files = [(path.name, path.read_bytes()) for path in paths if 0 < path.stat().st_size <= MAX_FILE]
     if text or files:
         yield {"embeds": [{"title": cut(f"📊 {plan['name']}", 200), "color": GREY, "description": cut(text, 4000) or "Tables"}]}, files[:FILES_PER_MESSAGE]
@@ -464,9 +465,9 @@ def step_summary(message):
 
 
 def problem_message(plan, folder, is_kept=False):
-    """What went wrong around the game (crash, hang, no report), with the device's log unless Drive has it."""
+    """What went wrong around the game (crash, hang, no report), with the picture of a hang, and the logs unless Drive has them."""
     files = []
-    for path in sorted([*folder.glob("crash-*.txt"), *folder.glob("hang-*.png"), *(() if is_kept else folder.glob("logcat.txt"))]):
+    for path in sorted([*folder.glob("hang-*.png"), *(() if is_kept else [*folder.glob("crash-*.txt"), *folder.glob("logcat.txt")])]):
         files.append((path.name, path.read_bytes()[-MAX_FILE:] if path.suffix == ".txt" else path.read_bytes()))
     text = "\n".join(f"• {cut(problem, 400)}" for problem in plan["problems"])
     return {"embeds": [{"title": f"⚠️ {plan['name']}", "color": RED, "description": cut(text, 4000), "footer": {"text": plan["device"] or "no device"}}]}, files[:FILES_PER_MESSAGE]
@@ -511,12 +512,13 @@ def main():
     name = f"{'❌' if not suite['passed'] else '⚠️' if suite['suspects'] else '✅'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
     thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
     thread.post(brief_message(suite, args.run_url, voice, args.login, args.seed, args.results))
+    is_kept = bool(drive_link(args.results))
     for plan in suite["plans"]:
-        for payload, files in table_messages(plan, args.results / plan["name"]):
+        for payload, files in table_messages(plan, args.results / plan["name"], is_kept):
             thread.post(payload, files)
     for plan in suite["plans"]:
         if plan["problems"]:
-            thread.post(*problem_message(plan, args.results / plan["name"], bool(drive_link(args.results))))
+            thread.post(*problem_message(plan, args.results / plan["name"], is_kept))
     for number, (plan, case) in enumerate(failures_of(suite)[:MOST_FAILURES], 1):
         thread.post(*failure_message(number, plan, case, args.results / plan["name"], voice.language, drive_link(args.results, f"{plan['name']}/{case['id']}")))
     print("Posted to Discord")

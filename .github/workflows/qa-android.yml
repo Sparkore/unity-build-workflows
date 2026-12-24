@@ -191,10 +191,11 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           QA_DRIVE_FOLDER: ${{ vars.QA_DRIVE_FOLDER }}
           TITLE: ${{ inputs.title || inputs.environment }}
+          ENVIRONMENT: ${{ inputs.environment }}
           PROJECT: ${{ inputs.project-path }}
         run: |
           python3 .qa/toolkit/scripts/qa/upload_results_drive.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json --folder "$QA_DRIVE_FOLDER" \
-            --title "$TITLE" --run "$RUN" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            --environment "$ENVIRONMENT" --config .qa/game/.github/discord.json --title "$TITLE" --run "$RUN" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
       - name: Post to Discord
         if: ${{ !cancelled() }}

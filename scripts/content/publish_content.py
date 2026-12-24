@@ -854,7 +854,7 @@ def run_fetch_staged(args, opener=None):
         raise ValueError("fetch-staged needs --release-id and --platforms")
     found, missing = [], []
     for platform in platforms:
-        got = False
+        got = 0
         for release_id in release_ids:
             target, marker = read_staged(targets, release_id, platform, opener)
             if marker is None:
@@ -870,8 +870,11 @@ def run_fetch_staged(args, opener=None):
                 local.parent.mkdir(parents=True, exist_ok=True)
                 local.write_bytes(data)
             log(f"Fetched the staged {marker.get('kind')} build {release_id} ({platform}) from {target['id']}.")
-            got = True
-        (found if got else missing).append(platform)
+            got += 1
+        if got:
+            found.append(platform)
+        if got < len(release_ids):   # one of its lines (Assets, data) did not come: what came is published, and the job fails
+            missing.append(platform)
     for platform in missing:
         error(f"No staged content for {platform} (release {', '.join(release_ids)}): its build did not upload it; "
               "see the build job's \"Stage remote content\" step.")
