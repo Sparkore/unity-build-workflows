@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """Keeps a suite's results in Google Drive, to look at them long after the build: a folder for the build, in it one for each run with the
-report (Google Doc), every table of the tests (Google Sheet) and results.zip with everything (logs, pictures, tables).
+report (Google Doc), every table of the tests (Google Sheet), a folder for each failed test with its pictures in order and its log, and
+results.zip with everything (logs, pictures, tables).
 
   upload_results_drive.py --results qa-out/<run> --build build.json --folder <ID or link> --title Development --run 12-1
 
 Environment: FIREBASE_SERVICE_ACCOUNT_JSON, the service account of the builds. Its e-mail needs the role Content manager or Contributor in
 the folder, and the Google Drive API has to be on in its Google Cloud project. A folder of a shared drive: a service account has no space of its own.
-Writes drive.json ({"url": ...}) into the results; post_results_discord.py links to it. A failed upload is a warning, never a failed job.
+Writes drive.json ({"url": ..., "cases": {"plan/test": link}}) into the results; post_results_discord.py links to it. A failed upload is a warning, never a failed job.
 """
 import argparse, json, os, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 from fetch_firebase_build import access_token
-from post_results_discord import step_summary, summary_message, tables_of
+from post_results_discord import MOST_FAILURES, failures_of, log_of, step_summary, summary_message, tables_of
 
 API = "https://www.googleapis.com/drive/v3/files"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
 SCOPE = "https://www.googleapis.com/auth/drive"
+MOST_PICTURES = 40   # of one failed test: the last ones, each is an upload
 FOLDER, DOC, SHEET = (f"application/vnd.google-apps.{kind}" for kind in ("folder", "document", "spreadsheet"))
 
 
@@ -93,7 +95,7 @@ def report(suite, results, build, title, run_url):
 
 
 def store(drive, args, suite, build):
-    """Uploads the run and returns the link of its folder."""
+    """Uploads the run. Returns the link of its folder and those of the failed tests."""
     parent, _ = drive.folder(f"{args.title} {build.get('version', '')} ({build.get('build', '?')})", folder_id(args.folder))
     place, url = drive.folder(f"{'PASS' if suite['passed'] else 'FAIL'} {suite['suite']} #{args.run}", parent)
     drive.upload("Report", place, report(suite, args.results, build, args.title, args.run_url).encode(), "text/markdown", DOC)
@@ -102,7 +104,19 @@ def store(drive, args, suite, build):
             if path.suffix == ".csv":
                 drive.upload(path.stem, place, path.read_bytes(), "text/csv", SHEET)
     drive.upload("results.zip", place, pack(args.results), "application/zip")
-    return url
+    cases = {}
+    try:
+        for plan, case in failures_of(suite)[:MOST_FAILURES]:
+            folder, link = drive.folder(f"{plan['name']} - {case['id']}", place)
+            drive.upload("log.txt", folder, log_of(case), "text/plain")
+            for name in list(dict.fromkeys(case.get("screenshots") or []))[-MOST_PICTURES:]:
+                path = args.results / plan["name"] / Path(name).name
+                if path.is_file():
+                    drive.upload(path.name, folder, path.read_bytes(), "image/png" if path.suffix == ".png" else "image/jpeg")
+            cases[f"{plan['name']}/{case['id']}"] = link
+    except DriveError as error:
+        print(f"::warning title=QA pictures not in Drive::They are in results.zip. {error}")
+    return {"url": url, "cases": cases}
 
 
 def main():
@@ -122,12 +136,12 @@ def main():
     build = json.loads(args.build.read_text(encoding="utf-8")) if args.build and args.build.is_file() else {}
     account = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
     try:
-        url = store(Drive(access_token(account, SCOPE)), args, suite, build)
+        kept = store(Drive(access_token(account, SCOPE)), args, suite, build)
     except (DriveError, OSError) as error:
         print(f"::warning title=QA results not in Drive::Share the folder of QA_DRIVE_FOLDER with {account.get('client_email')} (Content manager), and turn on the Google Drive API in the project {account.get('project_id')}. {error}")
         return 0
-    (args.results / "drive.json").write_text(json.dumps({"url": url}), encoding="utf-8")
-    print(f"In Drive: {url}")
+    (args.results / "drive.json").write_text(json.dumps(kept), encoding="utf-8")
+    print(f"In Drive: {kept['url']}")
     return 0
 
 

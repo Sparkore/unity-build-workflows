@@ -66,7 +66,8 @@ class Voice:
 
         voice = section("voice")
         self.is_fun = str(voice.get("style", "plain")).lower() == "fun"
-        self.lines = dict(LINES.get(str(voice.get("language", "en")).lower(), LINES["en"]))
+        self.language = str(voice.get("language", "en")).lower()
+        self.lines = dict(LINES.get(self.language, LINES["en"]))
         own = voice.get("lines")
         for event, lines in (own if isinstance(own, dict) else {}).items():
             if isinstance(lines, list) and lines:

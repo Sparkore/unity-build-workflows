@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Posts a suite's results to Discord: a thread for the build with the build itself, the summary (what broke, what is odd, which device played what), then every test, the failed ones first, with its pictures and log.
+"""Posts a suite's results to Discord: a thread for the build with the build itself, a short summary, then one message for each failure: what
+happened in plain words, one picture, and a link to the rest. Tests that passed get no message.
 
   post_results_discord.py --results qa-out/<run> --build build.json --config .github/discord.json --title Development --run-url https://...
 
@@ -13,6 +14,8 @@ Discord lets a webhook make threads in forum channels only. In a text channel th
 which CI announced the build (found by --run-url); the webhook posts everything else. Without the bot the build is posted again.
 A clean run posts nothing ("qa": {"report": "always"} in the config changes that): a thread means that somebody has to look.
 A suite can have its own rule: "suites": {"balance": {"report": "always", "who": ["gd"]}} brings a thread every time and calls these people.
+Discord cannot fold a message, so whatever is only sometimes needed (every picture, the logs, what passed, how each device ran) is a link to
+Google Drive (upload_results_drive.py). Without Drive the log is attached to the failure.
 Tables and notes that the tests leave in their plan's folder (*.csv, *-summary.txt) come right after the summary.
 suspects.json of find_suspects.py, when it is there, makes a run worth a thread although every test passed.
 --config: the tone of the messages and who is called when a test fails (scripts/common/discord_voice.py).
@@ -24,10 +27,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 from discord_voice import Voice, mentions  # noqa: E402
+from report_words import explain, reasons, words  # noqa: E402
 
 API = "https://discord.com/api/v10"
 GREEN, RED, YELLOW, GREY = 0x2A9D5B, 0xDD3333, 0xF2A900, 0x808890
-FILES_PER_MESSAGE, MAX_FILE = 10, 9 << 20
+FILES_PER_MESSAGE, MAX_FILE, MOST_FAILURES = 10, 9 << 20, 8
 ICONS = {"Pass": "✅", "NotRun": "⏭️"}
 FORUMS = (15, 16)
 
@@ -239,14 +243,12 @@ def first_line(text, length):
     return cut((text or "").strip().split("\n")[0], length)
 
 
-def failed_picture(suite, folder):
-    """The picture taken when the first test failed, as a file: shown in the summary, so that nobody has to look for it."""
-    for plan in suite["plans"] if folder else ():
-        for case in plan["cases"]:
-            if case["result"] != "Pass" and case.get("screenshots"):
-                path = folder / plan["name"] / Path(case["screenshots"][-1]).name
-                if path.is_file() and path.stat().st_size <= MAX_FILE:
-                    return [(path.name, path.read_bytes())]
+def failed_picture(case, folder):
+    """The picture taken when the test failed, as a file."""
+    for name in reversed(case.get("screenshots") or []):
+        path = folder / Path(name).name
+        if path.is_file() and path.stat().st_size <= MAX_FILE:
+            return [(path.name, path.read_bytes())]
     return []
 
 
@@ -266,12 +268,29 @@ def table_messages(plan, folder):
         yield {"content": f"`{plan['name']}`, more tables"}, files[start:start + FILES_PER_MESSAGE]
 
 
-def drive_link(folder):
-    """The run's folder in Google Drive (upload_results_drive.py), or ''."""
+def drive_link(folder, case=None):
+    """The run's folder in Google Drive, or that of one failed test ("plan/test"); '' when there is none (upload_results_drive.py)."""
     try:
-        return json.loads((folder / "drive.json").read_text(encoding="utf-8"))["url"]
-    except (OSError, ValueError, KeyError, TypeError):
+        kept = json.loads((folder / "drive.json").read_text(encoding="utf-8"))
+        return kept["url"] if case is None else kept.get("cases", {}).get(case, "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
+
+
+CONTENT = re.compile(r"\[RemoteContent\] \w+: env '(\w*)'.*?assets (\S*) \((\w*), loaded (\w+)\), data (\S*) \(blueprints [^,]*, (\w*), loaded (\w+)\)")
+
+
+def content_of(suite, folder, say):
+    """Which assets and data the game played with, as it logged at its start: a staging build takes what the hub serves, not what it was built with."""
+    found = []
+    for plan in suite["plans"] if folder else ():
+        try:
+            text = (folder / plan["name"] / "logcat.txt").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for _, assets, _, _, data, _, _ in CONTENT.findall(text):
+            found.append(f"{say['assets']} {assets or say['built_in']}, {say['data']} {data or say['built_in']}")
+    return " / ".join(dict.fromkeys(found))
 
 
 def device_fields(suite, folder):
@@ -297,7 +316,7 @@ def device_fields(suite, folder):
 
 
 def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
-    """What somebody has to know first: what broke, where and for whom; then what is odd; then what is fine, and who played what."""
+    """Everything about the run, for its page on GitHub and the report in Drive: what broke and where; what is odd; what is fine, and who played what."""
     voice = voice or Voice()
     suspects = suite.get("suspects") or []
     look, passed_names, warnings = [], [], {}
@@ -344,6 +363,95 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
     return {"content": " ".join(filter(None, [voice.line(event_of(suite), seed), called])), "embeds": [embed], "allowed_mentions": allowed}
 
 
+def failures_of(suite):
+    """(plan, test) of what broke, without the tests that only could not start because of it."""
+    return [(plan, case) for plan in suite["plans"] for case in plan["cases"] if case["result"] not in ("Pass", "NotRun")]
+
+
+def source_of(case):
+    """The project's own line that threw, or ''."""
+    found = (re.search(r"Assets/[^\s:()]+\.cs:\d+", error.get("stack") or "") for error in case.get("errors") or [])
+    return next((match[0] for match in found if match), "")
+
+
+def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
+    """The summary on Discord, short enough for a phone: how many passed, each failure in a sentence, who is called, where the rest is."""
+    voice = voice or Voice()
+    say, suspects, lines = words(voice.language), suite.get("suspects") or [], []
+    cases = [case for plan in suite["plans"] for case in plan["cases"]]
+    failures = failures_of(suite)
+
+    def team(topic):
+        text, _ = mentions(voice.who([topic]))
+        return f" → {text}" if text else ""
+
+    lines += [f"⚠️ {cut(problem, 200)}" for problem in suite["problems"]]
+    lines += [f"⚠️ **{plan['name']}**: {cut(problem, 200)}" for plan in suite["plans"] for problem in plan["problems"]]
+    for number, (_, case) in enumerate(failures[:MOST_FAILURES], 1):
+        lines.append(f"**{number}. `{case['id']}`**{team((case['id'], error_text(case)))}\n{cut(' '.join(reasons(case.get('message'), voice.language, 2)) or case['result'], 300)}")
+    if len(failures) > MOST_FAILURES:
+        lines.append(say["more"].format(count=len(failures) - MOST_FAILURES))
+    not_run = {}
+    for case in cases:
+        if case["result"] == "NotRun":
+            not_run.setdefault(explain(case.get("message"), voice.language), []).append(f"`{case['id']}`")
+    lines += [f"⏭️ **{say['not_run']}:** {cut(', '.join(ids), 300)}\n{cut(why, 240)}" for why, ids in not_run.items()]
+    lines += [f"🔎 **{one['text']}**" + (f" (`{one['test']}`)" if one["test"] else "") + team(one["metric"]) for one in suspects]
+    odd = list(dict.fromkeys(f"`{case['id']}`" for case in cases if case["result"] == "Pass" and case.get("warnings")))
+    if odd:
+        lines.append(f"🟡 {say['odd']}: {cut(', '.join(odd), 300)}")
+    drive = drive_link(folder) if folder else ""
+    links = [f"[📁 {say['all']}]({drive})" if drive else "", f"[{say['ci']}]({run_url})" if run_url else ""]
+
+    passed = say["passed"].format(passed=sum(case["result"] == "Pass" for case in cases), total=len(cases))
+    broken = say["failures"].format(count=len(failures) + sum(len(plan["problems"]) for plan in suite["plans"]) + len(suite["problems"]))
+    title = f"{'❌' if not suite['passed'] else '⚠️' if suspects else '✅'} QA {suite['suite']} · {passed}" + (f" · {broken}" if not suite["passed"] else f" · {say['suspicious']}" if suspects else "")
+    embed = {"title": cut(title, 250), "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
+             "description": "\n\n".join(filter(None, [cut("\n\n".join(lines), 3400), " · ".join(filter(None, links))])),
+             "footer": {"text": cut(", ".join([duration(suite["seconds"]), *dict.fromkeys(device["name"] for device in suite["devices"])]), 500)}}
+    content = content_of(suite, folder, say)
+    if content:
+        embed["fields"] = [{"name": say["content"], "value": cut(content, 1000)}]
+    topics = [*failed_topics(suite), *(one["metric"] for one in suspects)] if not suite["passed"] or suspects else []
+    called, allowed = mentions(dict.fromkeys([*(voice.who(topics, logins) if topics else []), *voice.readers(suite["suite"])]))
+    return {"content": " ".join(filter(None, [voice.line(event_of(suite), seed), called])), "embeds": [embed], "allowed_mentions": allowed}
+
+
+def log_of(case):
+    """The log of a test with its errors, as a text file."""
+    text = "\n".join(case.get("log") or [])
+    for heading, errors in (("ERRORS", case.get("errors")), ("KNOWN ERRORS", case.get("allowedErrors"))):
+        for error in errors or []:
+            text += f"\n\n=== {heading}: {error['type']} x{error['count']}{' (' + error['allowed'] + ')' if error.get('allowed') else ''}\n{error['message']}\n{error['stack']}"
+    return text.encode("utf-8")[:MAX_FILE]
+
+
+def failure_message(number, plan, case, folder, language="en", link=""):
+    """One failure: what happened, what the bot was doing, the picture of that moment. (payload, files)"""
+    say = words(language)
+    steps = [name for _, name in steps_of(case)]
+    doing = case.get("step") or (steps[-1] if steps else "")
+    lines = ["\n".join(f"**{line}**" if "**" not in line and "`" not in line else line for line in reasons(case.get("message"), language)) or case["result"]]
+    if doing:
+        lines.append(f"**{say['step']}:** {cut(doing, 150)} ({say['after'].format(time=duration(case.get('seconds')))})"
+                     + (f"\n**{say['before']}:** {' → '.join(cut(name, 60) for name in steps[-4:-1])}" if len(steps) > 1 else ""))
+    errors = [f"• {cut((error['message'] or error['type']).splitlines()[0], 200)}" + (f" ×{error['count']}" if error["count"] > 1 else "") for error in (case.get("errors") or [])[:3]]
+    if errors:
+        lines.append(f"**{say['errors']}:**\n" + "\n".join(errors) + (f"\n`{source_of(case)}`" if source_of(case) else ""))
+    raw = first_line(case.get("message"), 300).replace("`", "'")
+    if raw and explain(case.get("message"), language) != raw:
+        lines.append(f"{say['raw']}: `{raw}`")
+    if link:
+        lines.append(f"[📁 {say['steps']}]({link})")
+    files = failed_picture(case, folder)
+    embed = {"title": cut(f"{number}. {case['id']}", 200), "color": RED, "description": cut("\n\n".join(lines), 4000), "footer": {"text": cut(f"{case.get('title') or case['id']} · {plan['device']}", 300)}}
+    if files:
+        embed["image"] = {"url": f"attachment://{files[0][0]}"}
+    if not link and case.get("log"):
+        files = [*files, (f"{case['id']}-log.txt", log_of(case))]
+    return {"embeds": [embed]}, files
+
+
 def step_summary(message):
     """The same summary as Markdown, for the run's page on GitHub."""
     embed, lines = message["embeds"][0], []
@@ -355,46 +463,10 @@ def step_summary(message):
     return "\n".join([f"### {embed['title']}", "", *lines, "", *fields]) + "\n"
 
 
-def case_messages(plan, case, folder):
-    """The messages of one test: result, numbers, reason and errors, with its log and pictures (more than fit go in further messages)."""
-    speed = case.get("performance") or {}
-    fields = [{"name": "Time", "value": duration(case.get("seconds")), "inline": True}]
-    if speed:
-        fields += [{"name": "FPS", "value": f"{speed.get('averageFps', 0):.0f} (95%: {speed.get('p95FrameMs', 0):.0f} ms, {speed.get('hitches', 0)} hitches)", "inline": True},
-                   {"name": "Memory", "value": f"{speed.get('memoryStartMb')} → {speed.get('memoryEndMb')} MB", "inline": True}]
-    steps = steps_of(case)
-    if steps and case["result"] != "Pass":
-        fields.append({"name": f"Last steps (of {len(steps)})", "value": cut("\n".join(f"`{duration(float(second))}` {cut(name, 100)}" for second, name in steps[-5:]), 1024)})
-    if case.get("warnings"):
-        fields.append({"name": "Odd", "value": cut("\n".join(f"• {cut(warning, 200)}" for warning in case["warnings"]), 1024)})
-    if case.get("message"):
-        fields.append({"name": "Why", "value": f"```\n{cut(case['message'].replace('```', ''), 1000)}\n```"})
-    if case.get("errors"):
-        fields.append({"name": "Errors", "value": cut("\n".join(f"• {error['type']} ×{error['count']}: {cut(error['message'].splitlines()[0] if error['message'] else '', 180)}" for error in case["errors"]), 1024)})
-    embed = {"title": f"{ICONS.get(case['result'], '❌')} {case['id']} · {case['result']}", "color": GREEN if case["result"] == "Pass" else RED, "description": cut(case.get("title"), 300), "fields": fields,
-             "footer": {"text": cut(plan["device"], 200)}}
-
-    text = "\n".join(case.get("log") or [])
-    for heading, errors in (("ERRORS", case.get("errors")), ("KNOWN ERRORS", case.get("allowedErrors"))):
-        for error in errors or []:
-            text += f"\n\n=== {heading}: {error['type']} x{error['count']}{' (' + error['allowed'] + ')' if error.get('allowed') else ''}\n{error['message']}\n{error['stack']}"
-    files = [(f"{case['id']}-log.txt", text.encode("utf-8")[:MAX_FILE])]
-    # A picture taken twice under one name is in the list twice.
-    for name in dict.fromkeys(case.get("screenshots") or []):
-        path = folder / Path(name).name
-        if path.is_file() and path.stat().st_size <= MAX_FILE:
-            files.append((path.name, path.read_bytes()))
-    if case["result"] != "Pass" and len(files) > 1:
-        files.insert(1, files.pop())   # the picture of the failure first
-    yield {"embeds": [embed]}, files[:FILES_PER_MESSAGE]
-    for start in range(FILES_PER_MESSAGE, len(files), FILES_PER_MESSAGE):
-        yield {"content": f"`{case['id']}`, more pictures"}, files[start:start + FILES_PER_MESSAGE]
-
-
-def problem_message(plan, folder):
-    """What went wrong around the game (crash, hang, no report), with the device's log."""
+def problem_message(plan, folder, is_kept=False):
+    """What went wrong around the game (crash, hang, no report), with the device's log unless Drive has it."""
     files = []
-    for path in sorted([*folder.glob("crash-*.txt"), *folder.glob("hang-*.png"), *folder.glob("logcat.txt")]):
+    for path in sorted([*folder.glob("crash-*.txt"), *folder.glob("hang-*.png"), *(() if is_kept else folder.glob("logcat.txt"))]):
         files.append((path.name, path.read_bytes()[-MAX_FILE:] if path.suffix == ".txt" else path.read_bytes()))
     text = "\n".join(f"• {cut(problem, 400)}" for problem in plan["problems"])
     return {"embeds": [{"title": f"⚠️ {plan['name']}", "color": RED, "description": cut(text, 4000), "footer": {"text": plan["device"] or "no device"}}]}, files[:FILES_PER_MESSAGE]
@@ -421,10 +493,9 @@ def main():
     except (OSError, ValueError):
         suite["suspects"] = []
     voice = Voice.load(args.config)
-    summary = summary_message(suite, args.run_url, voice, args.login, args.seed, args.results)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
-            file.write(step_summary(summary))
+            file.write(step_summary(summary_message(suite, args.run_url, voice, folder=args.results)))
 
     webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
     token, channel = os.environ.get("DISCORD_BOT_TOKEN", "").strip(), os.environ.get("DISCORD_QA_CHANNEL", "").strip()
@@ -439,23 +510,15 @@ def main():
         return 0
     name = f"{'❌' if not suite['passed'] else '⚠️' if suite['suspects'] else '✅'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
     thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
-    picture_of_failure = failed_picture(suite, args.results)
-    if picture_of_failure:
-        summary["embeds"][0]["image"] = {"url": f"attachment://{picture_of_failure[0][0]}"}
-    thread.post(summary, picture_of_failure)
+    thread.post(brief_message(suite, args.run_url, voice, args.login, args.seed, args.results))
     for plan in suite["plans"]:
         for payload, files in table_messages(plan, args.results / plan["name"]):
             thread.post(payload, files)
-    # What failed comes first; the rest in the order of the suite.
-    for plan in sorted(suite["plans"], key=lambda plan: plan["passed"]):
-        folder = args.results / plan["name"]
+    for plan in suite["plans"]:
         if plan["problems"]:
-            thread.post(*problem_message(plan, folder))
-        for case in sorted(plan["cases"], key=lambda case: case["result"] == "Pass"):
-            if case["id"] == "start" and case["result"] == "Pass":
-                continue
-            for payload, files in case_messages(plan, case, folder):
-                thread.post(payload, files)
+            thread.post(*problem_message(plan, args.results / plan["name"], bool(drive_link(args.results))))
+    for number, (plan, case) in enumerate(failures_of(suite)[:MOST_FAILURES], 1):
+        thread.post(*failure_message(number, plan, case, args.results / plan["name"], voice.language, drive_link(args.results, f"{plan['name']}/{case['id']}")))
     print("Posted to Discord")
     return 0
 

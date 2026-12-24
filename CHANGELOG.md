@@ -28,6 +28,10 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 - **QA tables and a place to keep them.** Tables (`*.csv`) and notes (`*-summary.txt`) of the tests are posted after the summary.
   `qa.suites` in `discord.json` reports a suite every time and calls its readers. With the variable `QA_DRIVE_FOLDER` each run is
   kept in Google Drive, a folder per build with the report, the tables as Sheets and a zip of everything. docs/QA.md.
+- **The QA report on Discord is short.** A summary with one sentence per failure, then one message per failure with one picture;
+  tests that passed get none. The bot's messages are put in plain words (`report_words.py`, en / vi). Tests that could not run are
+  grouped under their reason. Every picture and log of a failed test is in a Drive folder of its own, linked from its message.
+  The summary says which remote Assets and data were played.
 - **Tone and mentions on Discord.** Optional sections `voice`, `people`, `owners` and `rules` in
   `.github/discord.json`: a line in the team's tone (vi, en or your own) on build and QA messages, and
   the people to call when a build or a test fails. Without them the messages are unchanged.
