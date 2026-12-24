@@ -250,6 +250,14 @@ on:
         default: ''
         type: string
 
+      content-data-release-id:
+        description: |
+          Player builds with embed-assets: the id (d-YYYYMMDD-HHMMSS-xxxxxx, one for every platform) under which the data the app
+          embeds is kept and handed over with the Assets, so no data build of its own is needed. Empty = the data is not published.
+        required: false
+        default: ''
+        type: string
+
       content-data-version:
         description: "Data release (content-mode data): the blueprint data version to build; empty = the project's active one."
         required: false
@@ -1173,6 +1181,7 @@ jobs:
           PLATFORM:       ${{ inputs.platform }}
           INPUT_MODE:     ${{ inputs.content-mode }}
           RELEASE_ID:     ${{ inputs.content-release-id }}
+          DATA_RELEASE_ID: ${{ inputs.content-data-release-id }}
           TARGETS:        ${{ inputs.content-targets }}
           CPROJECT:       ${{ inputs.content-project }}
           BASELINE:       ${{ inputs.assets-baseline }}
@@ -1232,6 +1241,15 @@ jobs:
           echo "CONTENT_RELEASE_ID=${RELEASE_ID}" >> "$GITHUB_ENV"
           PARAMS="-contentMode ${CONTENT_MODE} -contentReleaseId ${RELEASE_ID}"
           [[ "${CONTENT_EMBED}" != "true" ]] || PARAMS="${PARAMS} -contentEmbed"
+          # The data the app embeds, kept as a data release next to its Assets.
+          if [[ -n "${DATA_RELEASE_ID:-}" ]]; then
+            if [[ "${CONTENT_EMBED}" != "true" || ! "${DATA_RELEASE_ID}" =~ ^d-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
+              echo "::error::content-data-release-id needs embed-assets and an id like d-20261208-120000-abcdef (got '${DATA_RELEASE_ID}')."
+              exit 1
+            fi
+            echo "CONTENT_DATA_RELEASE_ID=${DATA_RELEASE_ID}" >> "$GITHUB_ENV"
+            PARAMS="${PARAMS} -contentDataReleaseId ${DATA_RELEASE_ID}"
+          fi
           [[ "${CONTENT_MODE}" != "data" || -z "${CONTENT_DATA_VERSION}" ]] || PARAMS="${PARAMS} -contentDataVersion ${CONTENT_DATA_VERSION}"
           # Stale output of an earlier run on a self-hosted runner would be uploaded again.
           rm -rf "${PROJECT}/ServerData" "${PROJECT}/ContentBaseline"
@@ -1559,7 +1577,7 @@ jobs:
             -e UNITY_LICENSE -e UNITY_EMAIL -e UNITY_PASSWORD `
             -e "BUILD_METHOD=$buildMethod" `
             -e "PLATFORM=$platform" -e "ANDROID_EXPORT_TYPE=${{ inputs.android-export-type }}" `
-            -e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION -e CONTENT_BUILD_TARGET -e CONTENT_STATE `
+            -e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION -e CONTENT_DATA_RELEASE_ID -e CONTENT_BUILD_TARGET -e CONTENT_STATE `
             -e "ADDR_METHOD=${{ steps.build-package.outputs.addressables-method || 'AddressableBuilder.Build' }}" `
             -e ANDROID_KEYSTORE_PASS -e ANDROID_KEY_PASS -e BUILD_NUMBER -e APP_VERSION -e BUILD_PROFILE `
             -w /project `
@@ -1904,7 +1922,7 @@ jobs:
           fi
           PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
           "${PY}" .toolkit/scripts/content/publish_content.py stage \
-            --root "${PROJECT:-.}/ServerData" --release-id "${CONTENT_RELEASE_ID:-}" \
+            --root "${PROJECT:-.}/ServerData" --release-id "${CONTENT_RELEASE_ID:-}${CONTENT_DATA_RELEASE_ID:+,${CONTENT_DATA_RELEASE_ID}}" \
             --targets "${TARGETS}" --only "${STORAGES:-}"
 
       - name: Report remote content upload

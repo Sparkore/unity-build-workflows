@@ -902,6 +902,15 @@ def staged_uploads(tmp_path, monkeypatch):
     return net.puts()
 
 
+def test_fetch_staged_reports_a_platform_whose_data_did_not_come(tmp_path, monkeypatch):
+    net = StagedNet(staged_uploads(tmp_path, monkeypatch))
+    root, out = tmp_path / "publish" / "ServerData", tmp_path / "out.txt"
+    argv = ["fetch-staged", "--root", str(root), "--targets", json.dumps([R2]), "--release-id", f"{ASSETS_RELEASE},d-20261208-120000-abcdef",
+            "--platforms", PLATFORM, "--github-output", str(out)]
+    assert pc.main(argv, opener=net) == 0
+    assert f"found={PLATFORM}\nmissing={PLATFORM}\n" == out.read_text(), "its Assets are published, the job fails"
+
+
 def test_fetch_staged_then_publish_needs_no_bundle_locally(tmp_path, monkeypatch):
     net = StagedNet(staged_uploads(tmp_path, monkeypatch))
     root = tmp_path / "publish" / "ServerData"

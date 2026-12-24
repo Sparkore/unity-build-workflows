@@ -12,7 +12,9 @@ build ──> Firebase App Distribution ──> qa-android.yml on the PC with th
 | The game's scenarios and `qa.json` (suites) | the game's repository |
 | CI job, Firebase download, Discord, set-up scripts | here: `qa-android.yml`, `scripts/qa/` |
 
-In Discord: a thread for the build with the build itself, the summary, then one message per test, the failed ones first, with its time, FPS, memory, last steps, errors, pictures and log. The summary says what broke (step, device, line of code, who is called) with the picture of that moment, what passed but was odd (`Warn` of the bot, e.g. a tap that got lost), what passed, and which device played which plans. A crash or a hang adds the device's log. The summary is also on the run's page. Nothing is stored in GitHub artifacts or caches; to keep the results, see [Results in Google Drive](#results-in-google-drive).
+In Discord: a thread for the build with the build itself and a short summary: each failure in one sentence, who is called, which tests could not run because of it, what passed but was odd, and which remote content was played (from the game's `[RemoteContent]` log line). Then **one message for each failure**: what happened in plain words (`scripts/qa/report_words.py`, in the language of `discord.json`), what the bot was doing, its own words, and the one picture of that moment. Tests that passed get no message. A crash or a hang adds the crash log or the last picture.
+
+Discord cannot fold a message (a webhook cannot answer a button either), so what is only sometimes needed is a link to [Google Drive](#results-in-google-drive): the pictures of every step, the logs, the full report with FPS, memory and what each device played. Without Drive the log is attached to the failure. The full report is also on the run's page. Nothing is stored in GitHub artifacts or caches.
 
 **Several devices** are played at the same time and give one report. The plans of the suite wait in one queue; a device that is free takes the next. So each plan is played once, on one device, and two devices take about half the time; they do not repeat each other's tests. A device that is lost gives its plan back to the queue. When the queue is empty `qa.py` writes one `suite.json` with all plans, their device and their time, and the report is made from it. Put the longest plan first in `qa.json`.
 
@@ -89,10 +91,18 @@ A suite can have its own rule. Tests that make figures and not only pass or fail
 Discord is for the day, Drive for looking back. With the variable `QA_DRIVE_FOLDER` every run is kept, also a clean one that has no thread, and the summary on Discord links to it:
 
 ```
-<QA_DRIVE_FOLDER> / Development 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, results.zip (logs, pictures, everything)
+<QA_DRIVE_FOLDER> / Staging / Staging 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, a folder per failed test (pictures in order, log.txt), results.zip (everything)
 ```
 
-A build that is played again gets another folder next to the first. Nothing is overwritten and nothing is deleted: clean up by hand.
+Each environment has its folder (Development, Staging, Production). A build that is played again gets another folder next to the first; nothing is overwritten.
+
+**Old builds** go away by themselves when `discord.json` says after how many days, per environment; one without a number is kept for good:
+
+```json
+"qa": { "keepDays": { "development": 14, "staging": 60 } }
+```
+
+After each run the environment's builds that are older go to the bin of the shared drive, where Google deletes them after 30 days, so a mistake can be undone. Only folders that the job made itself are touched (they carry a mark that nobody sees). The newest five always stay. To keep a build, put `KEEP` in the name of its folder.
 
 Set it up once:
 

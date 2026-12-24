@@ -362,6 +362,32 @@ def test_native_embedded_assets_before_a_player_pass_content_embed():
 
 
 @needs_bash
+@pytest.mark.parametrize("embed, passed", [("true", True), ("", False)])
+def test_native_embedded_data_is_kept_under_its_release_id(embed, passed):
+    r = _native({"CONTENT_BUILD_TARGET": "Android", "CONTENT_MODE": "assets", "CONTENT_RELEASE_ID": ASSETS_ID,
+                 "CONTENT_EMBED": embed, "CONTENT_DATA_RELEASE_ID": DATA_ID}, platform="Android")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (f"-contentDataReleaseId {DATA_ID}" in r.stdout) is passed
+
+
+@needs_bash
+def test_prepare_passes_the_data_release_of_a_player_build(build_job, tmp_path):
+    given = dict(PLATFORM="Android", CONTENT_MODE="assets", CONTENT_BUILD_TARGET="Android", RELEASE_ID=ASSETS_ID)
+    r, outputs, exported = run_prep(build_job, tmp_path, CONTENT_EMBED="true", DATA_RELEASE_ID=DATA_ID, **given)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert exported == {"CONTENT_RELEASE_ID": ASSETS_ID, "CONTENT_DATA_RELEASE_ID": DATA_ID}
+    assert outputs["params"] == f"-contentMode assets -contentReleaseId {ASSETS_ID} -contentEmbed -contentDataReleaseId {DATA_ID}"
+    for wrong in (dict(CONTENT_EMBED="", DATA_RELEASE_ID=DATA_ID), dict(CONTENT_EMBED="true", DATA_RELEASE_ID=ASSETS_ID)):
+        assert run_prep(build_job, tmp_path, **given, **wrong)[0].returncode != 0
+
+
+def test_the_data_release_of_a_player_build_is_staged_with_its_assets(build_job, pipeline_wf):
+    assert "${CONTENT_DATA_RELEASE_ID:+,${CONTENT_DATA_RELEASE_ID}}" in step_named(build_job, "Stage remote content")["run"]
+    passed = [job["with"]["content-data-release-id"] for job in pipeline_wf["jobs"].values() if "content-data-release-id" in (job.get("with") or {})]
+    assert len(passed) == 1 and "inputs.embed-assets" in passed[0], "only players embed data"
+
+
+@needs_bash
 def test_native_data_release_passes_its_version():
     r = _native({"CONTENT_BUILD_TARGET": "iOS", "CONTENT_MODE": "data", "CONTENT_RELEASE_ID": DATA_ID,
                  "CONTENT_DATA_VERSION": "0.0.2"})
@@ -432,7 +458,7 @@ def test_pipeline_passes_the_baseline_inputs_to_the_content_build():
 def test_windows_docker_lane_passes_the_content_environment(platform_wf):
     text = (WORKFLOWS / "reusable-build-platform.yml").read_text(encoding="utf-8")
     assert ("-e CONTENT_MODE -e CONTENT_EMBED -e CONTENT_RELEASE_ID -e CONTENT_DATA_VERSION "
-            "-e CONTENT_BUILD_TARGET -e CONTENT_STATE") in text
+            "-e CONTENT_DATA_RELEASE_ID -e CONTENT_BUILD_TARGET -e CONTENT_STATE") in text
 
 
 def test_windows_docker_container_builds_embedded_assets_before_the_player():

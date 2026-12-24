@@ -15,6 +15,7 @@ import discord_voice  # noqa: E402
 import fetch_firebase_build  # noqa: E402
 import find_suspects  # noqa: E402
 import post_results_discord as results  # noqa: E402
+import report_words  # noqa: E402
 import setup_qa  # noqa: E402
 import upload_results_drive as drive  # noqa: E402
 
@@ -160,7 +161,7 @@ class TestReport:
         config = {**CONFIG, "owners": {**CONFIG["owners"], "size": ["designers"]}}
         sent = self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})), [{"metric": "size", "test": "", "text": "Build size: 150 → 170 MB (+13%)"}], config)
         summary = next(payload for _, _, payload in sent if payload and "150 → 170" in json.dumps(payload, ensure_ascii=False))
-        assert summary["allowed_mentions"]["roles"] == [ROLE] and "SUSPICIOUS" in summary["embeds"][0]["title"]
+        assert summary["allowed_mentions"]["roles"] == [ROLE] and "có số liệu lạ" in summary["embeds"][0]["title"]
 
 
 class TestTables:
@@ -173,6 +174,14 @@ class TestTables:
     def test_a_plan_without_tables_says_nothing(self, tmp_path):
         assert list(results.table_messages({"name": "home"}, tmp_path)) == [] and list(results.table_messages({"name": "home"}, tmp_path / "gone")) == []
 
+    def test_with_drive_only_pictures_are_attached(self, tmp_path):
+        for name in ("a.csv", "a-summary.txt", "crash-0.txt", "hang-0.png", "logcat.txt"):
+            (tmp_path / name).write_text("x")
+        assert [files for _, files in results.table_messages({"name": "perks"}, tmp_path, True)] == [[]]
+        plan = {"name": "perks", "device": "Phone", "problems": ["Launch 0: the game died"]}
+        assert [name for name, _ in results.problem_message(plan, tmp_path, True)[1]] == ["hang-0.png"]
+        assert len(results.problem_message(plan, tmp_path)[1]) == 3
+
     def test_many_tables_go_on_in_further_messages(self, tmp_path):
         for number in range(12):
             (tmp_path / f"{number:02}.csv").write_text("x")
@@ -182,7 +191,9 @@ class TestTables:
 class TestDrive:
     """A made-up Google Drive: folders and files in memory."""
 
-    def upload(self, monkeypatch, tmp_path, fail=None, runs=("1-1",)):
+    binned = []
+
+    def upload(self, monkeypatch, tmp_path, fail=None, runs=("1-1",), given=None, more=(), builds=()):
         files, uploads = {}, {}
 
         class Answer(io.BytesIO):
@@ -194,7 +205,12 @@ class TestDrive:
                 raise drive.urllib.error.HTTPError(request.full_url, fail, "", {}, io.BytesIO(b"File not found"))
             if request.method == "GET":
                 query = drive.urllib.parse.parse_qs(drive.urllib.parse.urlparse(request.full_url).query)["q"][0]
+                if "appProperties has" in query:
+                    return Answer(json.dumps({"files": list(builds)}).encode())
                 return Answer(json.dumps({"files": [{"id": key, "webViewLink": f"https://drive/{key}"} for key, one in files.items() if f"name = '{one['name']}' and '{one['parents'][0]}' in" in query]}).encode())
+            if request.method == "PATCH":
+                self.binned.append((request.full_url.split("?")[0].split("/")[-1], json.loads(request.data)))
+                return Answer(b"{}")
             if request.method == "PUT":
                 uploads[request.full_url]["data"] = request.data
                 return Answer(b"{}")
@@ -208,9 +224,11 @@ class TestDrive:
             return Answer(json.dumps({"id": key, "webViewLink": f"https://drive/{key}"}).encode())
 
         (tmp_path / "plan").mkdir()
+        for name in ("0.jpg", "1.jpg", "2.jpg"):
+            (tmp_path / "plan" / name).write_bytes(b"x")
         (tmp_path / "plan/campaign-play.csv").write_text("a,b")
         (tmp_path / "plan/campaign-play-summary.txt").write_text("27 of 30", encoding="utf-8")
-        (tmp_path / "suite.json").write_text(json.dumps(suite(("a", "Pass", {}))), encoding="utf-8")
+        (tmp_path / "suite.json").write_text(json.dumps(given or suite(("a", "Pass", {}))), encoding="utf-8")
         build = tmp_path.parent / f"{tmp_path.name}-build.json"
         build.write_text('{"version": "1.0", "build": "7"}')
         monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT_JSON", '{"client_email": "ci@project", "project_id": "project"}')
@@ -218,7 +236,7 @@ class TestDrive:
         monkeypatch.setattr(drive.urllib.request, "urlopen", urlopen)
         monkeypatch.setattr(drive.time, "sleep", lambda seconds: None)
         for run in runs:
-            monkeypatch.setattr(sys, "argv", ["x", "--results", str(tmp_path), "--build", str(build), "--folder", "https://drive.google.com/drive/folders/ROOT?usp=sharing", "--title", "Development", "--run", run])
+            monkeypatch.setattr(sys, "argv", ["x", "--results", str(tmp_path), "--build", str(build), "--folder", "https://drive.google.com/drive/folders/ROOT?usp=sharing", "--title", "Development", "--run", run, *more])
             assert drive.main() == 0
         return files, list(uploads.values())
 
@@ -232,6 +250,28 @@ class TestDrive:
         assert report["mimeType"] == drive.DOC and "27 of 30" in report["data"].decode() and table["mimeType"] == drive.SHEET and table["kind"] == "text/csv"
         assert "mimeType" not in archive and "plan/campaign-play.csv" in zipfile.ZipFile(io.BytesIO(archive["data"])).namelist()
         assert "https://drive/" in results.drive_link(tmp_path)
+
+    def test_each_environment_has_its_folder(self, monkeypatch, tmp_path):
+        files, _ = self.upload(monkeypatch, tmp_path, more=("--environment", "staging"))
+        assert [(one["name"], one["parents"], one.get("appProperties")) for one in files.values()] == [
+            ("Staging", ["ROOT"], None), ("Development 1.0 (7)", ["f0"], drive.OURS), ("PASS smoke #1-1", ["f1"], None)]
+
+    @pytest.mark.parametrize("environment, binned", [("staging", ["b7", "b9"]), ("production", []), ("development", [])])
+    def test_old_builds_go_to_the_bin(self, monkeypatch, tmp_path, environment, binned):
+        now = drive.datetime.datetime.now(drive.datetime.timezone.utc)
+        builds = [{"id": f"b{i}", "name": f"Staging ({i})" + (" KEEP" if i == 8 else ""), "createdTime": (now - drive.datetime.timedelta(days=10 * i)).strftime("%Y-%m-%dT%H:%M:%S.000Z")} for i in (3, 9, 1, 2, 7, 8, 5, 6)]
+        config = tmp_path.parent / f"{tmp_path.name}-discord.json"
+        config.write_text('{"qa": {"keepDays": {"staging": 60, "development": "soon"}}}')
+        self.binned.clear()
+        self.upload(monkeypatch, tmp_path, more=("--environment", environment, "--config", str(config)), builds=builds)
+        assert sorted(key for key, _ in self.binned) == binned and all(about == {"trashed": True} for _, about in self.binned)
+
+    def test_a_failed_test_gets_a_folder_with_its_pictures(self, monkeypatch, tmp_path):
+        given = suite(("ok", "Pass", {"screenshots": ["0.jpg"]}), ("bad", "Fail", {"screenshots": ["1.jpg", "gone.jpg", "2.jpg"]}))
+        files, uploads = self.upload(monkeypatch, tmp_path, given=given)
+        place = next(key for key, one in files.items() if one["name"] == "plan - bad")
+        assert [one["name"] for one in uploads if one["parents"] == [place]] == ["log.txt", "1.jpg", "2.jpg"]
+        assert results.drive_link(tmp_path, "plan/bad") == f"https://drive/{place}" and results.drive_link(tmp_path, "plan/ok") == ""
 
     @pytest.mark.parametrize("status", [404, 503])
     def test_closed_folder_is_a_warning_that_says_who_needs_access(self, monkeypatch, tmp_path, capsys, status):
@@ -289,25 +329,40 @@ class TestMessages:
         assert len(embed["description"]) <= 4096 and all(len(field["value"]) <= 1024 and len(field["name"]) <= 256 for field in embed["fields"])
         assert len(embed["title"]) + len(embed["description"]) + sum(len(field["name"]) + len(field["value"]) for field in embed["fields"]) <= 6000
 
-    def test_picture_of_the_failure_is_shown_first(self, tmp_path):
+    def test_only_the_picture_of_the_failure_is_shown(self, tmp_path):
         (tmp_path / "plan").mkdir()
         for name in ("1.jpg", "2-failed.jpg"):
             (tmp_path / "plan" / name).write_bytes(b"x")
         given = suite(("ok", "Pass", {"screenshots": ["1.jpg"]}), ("bad", "Fail", {"screenshots": ["1.jpg", "2-failed.jpg"]}))
-        assert [name for name, _ in results.failed_picture(given, tmp_path)] == ["2-failed.jpg"]
-        assert [name for name, _ in next(results.case_messages(given["plans"][0], given["plans"][0]["cases"][1], tmp_path / "plan"))[1]] == ["bad-log.txt", "2-failed.jpg", "1.jpg"]
+        plan = given["plans"][0]
+        message, files = results.failure_message(1, plan, plan["cases"][1], tmp_path / "plan")
+        assert [name for name, _ in files] == ["2-failed.jpg", "bad-log.txt"] and message["embeds"][0]["image"] == {"url": "attachment://2-failed.jpg"}
+        message, files = results.failure_message(1, plan, plan["cases"][1], tmp_path / "plan", link="https://drive/bad")
+        assert [name for name, _ in files] == ["2-failed.jpg"] and "https://drive/bad" in message["embeds"][0]["description"], "Drive has the log and the other pictures"
 
     def test_a_pass_calls_nobody(self):
         message = results.summary_message(suite(("home", "Pass", {})), "", discord_voice.Voice(CONFIG), ["dev"])
         assert "<@" not in message["content"] and message["allowed_mentions"]["users"] == []
 
-    def test_pictures_go_on_in_further_messages(self, tmp_path):
-        names = [f"{i:02}.jpg" for i in range(14)]
-        for name in names:
-            (tmp_path / name).write_bytes(b"x")
-        given = suite(("home", "Pass", {"screenshots": [*names, names[0], "gone.jpg"]}))["plans"][0]
-        messages = list(results.case_messages(given, given["cases"][0], tmp_path))
-        assert [len(files) for _, files in messages] == [10, 5]
+    def test_only_failures_get_a_message(self, monkeypatch, tmp_path):
+        given = suite(("ok", "Pass", {"warnings": ["tap lost"]}), ("bad", "Fail", {"message": "Waited 30 s for the shop."}), ("later", "NotRun", {"message": "The game did not get back to its Home."}))
+        embeds = [payload["embeds"][0] for _, _, payload in TestReport().run(monkeypatch, tmp_path, given) if payload and "embeds" in payload]
+        assert [embed["title"] for embed in embeds] == ["❌ QA smoke · 1/3 bài đạt · 1 lỗi cần xem", "1. bad"]
+        text = embeds[0]["description"]
+        assert "Chờ 30 giây vẫn không thấy: the shop." in text and "**Chưa chạy được:** `later`" in text and "điểm lạ: `ok`" in text
+
+    def test_many_failures_fit_and_are_counted(self, monkeypatch, tmp_path):
+        many = [(f"test-{i}", "Fail", {"title": "t" * 400, "message": "m" * 5000, "step": "s" * 400, "errors": [{"type": "E", "message": "e" * 900, "count": 2, "stack": ""}] * 5}) for i in range(40)]
+        embeds = [payload["embeds"][0] for _, _, payload in TestReport().run(monkeypatch, tmp_path, suite(*many)) if payload and "embeds" in payload]
+        assert len(embeds) == 1 + results.MOST_FAILURES and f"và {40 - results.MOST_FAILURES} lỗi nữa" in embeds[0]["description"]
+        for embed in embeds:
+            assert len(embed["title"]) <= 256 and len(embed["description"]) <= 4096 and len(json.dumps(embed, ensure_ascii=False)) <= 6000
+
+    def test_summary_says_what_content_was_played(self, tmp_path):
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/logcat.txt").write_text("I Unity: [RemoteContent] Ready: env 'staging', app 1, asset schema 0, assets 0.10 (RemoteConfig, loaded True), data  (blueprints 0.0.2, Embedded, loaded True), plan [x]\n" * 2)
+        assert results.content_of(suite(("a", "Pass", {})), tmp_path, report_words.words("en")) == "assets 0.10, data the copy in the app"
+        assert "Played with" in json.dumps(results.brief_message(suite(("a", "Pass", {})), "", folder=tmp_path))
 
     def test_text_channel_falls_back_to_the_known_thread(self, monkeypatch):
         sent = []
@@ -384,6 +439,26 @@ class TestMessages:
         thread = results.Thread("https://discord/webhook", "token", "123", False, "500")
         thread.open("Build 7", {"embeds": []}, "")
         assert ("POST", f"{results.API}/channels/9/threads") in sent and thread.webhook == "https://discord/webhook"
+
+
+
+class TestWords:
+    @pytest.mark.parametrize("message, vi", [
+        ('Could not tap a perk card: it is covered by Label#label-x "YOUR PERFORMANCE".', "Bot không bấm được **a perk card** vì bị **“YOUR PERFORMANCE”** che mất."),
+        ('chapter 7: Could not tap "Continue": it is covered by VisualElement#popup-backdrop.', 'Chapter 7: Bot không bấm được **"Continue"** vì bị `popup-backdrop` che mất.'),
+        ("Energy after START: expected 5, got 4", "Energy after START phải là 5, nhưng game ra 4."),
+        ("Something new\n  at A.B ()", "Something new"),
+        ("", ""),
+        (None, ""),
+    ])
+    def test_what_the_bot_saw_in_plain_words(self, message, vi):
+        assert report_words.explain(message, "vi") == vi
+
+    def test_every_sentence_and_word_is_there_in_every_language(self):
+        assert all(set(texts) == set(report_words.WORDS) for _, texts in report_words.SENTENCES) and len({frozenset(one) for one in report_words.WORDS.values()}) == 1
+
+    def test_a_test_of_many_chapters_tells_each(self):
+        assert report_words.reasons("chapter 1: a\n  stack\nchapter 2: b") == ["Chapter 1: a", "Chapter 2: b"]
 
 
 def test_firebase_release_is_found_by_build_number(monkeypatch):
