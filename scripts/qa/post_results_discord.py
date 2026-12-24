@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Posts a suite's results to Discord: a thread for the build with the build itself, the summary, then every test with its pictures and log.
+"""Posts a suite's results to Discord: a thread for the build with the build itself, the summary (what broke, what is odd, which device played what), then every test, the failed ones first, with its pictures and log.
 
   post_results_discord.py --results qa-out/<run> --build build.json --config .github/discord.json --title Development --run-url https://...
 
@@ -17,7 +17,7 @@ suspects.json of find_suspects.py, when it is there, makes a run worth a thread 
 The summary also goes to the run's page on GitHub (GITHUB_STEP_SUMMARY). No artifact and no cache is used.
 --dry-run prints the messages. Only the Python standard library is used.
 """
-import argparse, base64, json, mimetypes, os, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+import argparse, base64, json, mimetypes, os, re, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
@@ -228,29 +228,87 @@ def event_of(suite):
     return "fail"
 
 
-def summary_message(suite, run_url, voice=None, logins=(), seed=0):
+def steps_of(case):
+    """(second, name) of the steps a test went through, from the lines "12.3 == name" of its log."""
+    return [(match[1], match[2]) for match in (re.match(r"([\d.]+) == (.+)", line) for line in case.get("log") or []) if match]
+
+
+def first_line(text, length):
+    return cut((text or "").strip().split("\n")[0], length)
+
+
+def failed_picture(suite, folder):
+    """The picture taken when the first test failed, as a file: shown in the summary, so that nobody has to look for it."""
+    for plan in suite["plans"] if folder else ():
+        for case in plan["cases"]:
+            if case["result"] != "Pass" and case.get("screenshots"):
+                path = folder / plan["name"] / Path(case["screenshots"][-1]).name
+                if path.is_file() and path.stat().st_size <= MAX_FILE:
+                    return [(path.name, path.read_bytes())]
+    return []
+
+
+def device_fields(suite, folder):
+    """One field per device: which plans it played, how long each took, and how the game ran there."""
+    fields = []
+    for name in dict.fromkeys(device["name"] for device in suite["devices"]):
+        plans = [plan for plan in suite["plans"] if plan["device"] == name]
+        speeds = [case["performance"] for plan in plans for case in plan["cases"] if (case.get("performance") or {}).get("frames")]
+        samples = []
+        for plan in plans if folder else ():
+            try:
+                samples += json.loads((folder / plan["name"] / "device.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        frames = sum(speed["frames"] for speed in speeds)
+        facts = [f"busy {duration(sum(plan.get('seconds') or 0 for plan in plans))}" if any(plan.get("seconds") for plan in plans) else "",
+                 f"{frames / sum(speed['frames'] / max(speed.get('averageFps', 0), .1) for speed in speeds):.0f} FPS" if frames else "",
+                 f"up to {max(sample['pssMb'] for sample in samples)} MB" if samples else "",
+                 f"{max(sample['temperature'] for sample in samples):.0f} °C" if samples else ""]
+        played = [f"{'✅' if plan['passed'] else '❌'} {plan['name']}" + (f" {duration(plan['seconds'])}" if plan.get("seconds") else "") for plan in plans]
+        fields.append({"name": cut(f"📱 {name}", 80), "value": cut(" · ".join(played) or "played nothing", 250) + "\n" + " · ".join(filter(None, facts))})
+    return fields[:5]
+
+
+def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
+    """What somebody has to know first: what broke, where and for whom; then what is odd; then what is fine, and who played what."""
     voice = voice or Voice()
     suspects = suite.get("suspects") or []
-    lines, passed, total = [], 0, 0
+    look, passed_names, warnings = [], [], {}
+    cases = [(plan, case) for plan in suite["plans"] for case in plan["cases"]]
+    passed = sum(case["result"] == "Pass" for _, case in cases)
 
     def team(topic):
         text, _ = mentions(voice.who([topic]))
         return f" → {text}" if text else ""
 
-    for one in suspects:
-        lines.append(f"🔎 **{one['text']}**" + (f" in `{one['test']}`" if one["test"] else "") + team(one["metric"]))
+    look += [f"🔎 **{one['text']}**" + (f" in `{one['test']}`" if one["test"] else "") + team(one["metric"]) for one in suspects]
+    look += [f"⚠️ {cut(problem, 200)}" for problem in suite["problems"]]
     for plan in suite["plans"]:
-        for problem in plan["problems"]:
-            lines.append(f"⚠️ **{plan['name']}**: {cut(problem, 200)}")
+        look += [f"⚠️ **{plan['name']}**: {cut(problem, 200)}" for problem in plan["problems"]]
         for case in plan["cases"]:
-            total, passed = total + 1, passed + (case["result"] == "Pass")
-            if case["id"] == "start" and case["result"] == "Pass":
-                continue   # every launch has one; it counts, but says nothing
-            reason = f": {cut((case.get('message') or '').splitlines()[0] if case.get('message') else case['result'], 160)}" + team((case["id"], error_text(case))) if case["result"] != "Pass" else ""
-            lines.append(f"{ICONS.get(case['result'], '❌')} `{case['id']}` {duration(case.get('seconds'))}{reason}")
-    lines += [f"⚠️ {cut(problem, 200)}" for problem in suite["problems"]]
-    embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{total}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN, "description": cut("\n".join(lines), 4000),
-             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, {"name": "Devices", "value": cut("\n".join(d["name"] for d in suite["devices"]) or "none", 1024), "inline": True}]}
+            for warning in case.get("warnings") or []:
+                warnings.setdefault(warning, []).append(case["id"])
+            if case["result"] == "Pass":
+                if case["id"] != "start":   # every launch has one; it counts, but says nothing
+                    passed_names.append(f"`{case['id']}` {duration(case.get('seconds'))}")
+                continue
+            look.append(f"{ICONS.get(case['result'], '❌')} **{case['id']}** · {first_line(case.get('title'), 100) or case['result']}{team((case['id'], error_text(case)))}")
+            look.append(f"> {first_line(case.get('message'), 240) or case['result']}")
+            source = next(filter(None, (re.search(r"Assets/[^\s:()]+\.cs:\d+", error.get("stack") or "") for error in case.get("errors") or [])), None)
+            if source:
+                look.append(f"> `{source[0]}`")
+            if case["result"] != "NotRun" and case.get("step"):
+                look.append(f"> at step {len(steps_of(case)) or '?'}, *{cut(case['step'], 100)}*, after {duration(case.get('seconds'))} on {plan['device']}")
+    # Each part has its own limit: a long list of failures must not hide who played, and a message has 6000 characters.
+    parts = [cut("\n".join(look), 2400)]
+    if warnings:
+        parts.append(cut("**🟡 Passed, but odd**\n" + "\n".join(f"• {cut(text, 160)}" + (f" ×{len(ids)}" if len(ids) > 1 else "") + f" ({', '.join(f'`{one}`' for one in dict.fromkeys(ids))})" for text, ids in warnings.items()), 700))
+    if passed_names:
+        parts.append(cut("**✅ Passed**\n" + " · ".join(passed_names), 800))
+    embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{len(cases)}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
+             "description": "\n\n".join(filter(None, parts)),
+             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
     if run_url:
         embed["url"] = run_url
     topics = [*failed_topics(suite), *(one["metric"] for one in suspects)]
@@ -260,8 +318,13 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0):
 
 def step_summary(message):
     """The same summary as Markdown, for the run's page on GitHub."""
-    embed = message["embeds"][0]
-    return "\n".join([f"### {embed['title']}", "", *(f"- {line}" for line in embed["description"].splitlines()), "", *(f"**{field['name']}:** {field['value']}  " for field in embed["fields"])]) + "\n"
+    embed, lines = message["embeds"][0], []
+    for line in re.sub(r" → <@.*", "", embed["description"]).splitlines():
+        if lines and lines[-1].startswith(">") and not line.startswith(">"):
+            lines.append("")   # or the line would go on with the quote
+        lines.append(line if line.startswith((">", "•")) or not line else line + "  ")
+    fields = [f"**{field['name']}:** {' / '.join(field['value'].splitlines())}  " for field in embed["fields"]]
+    return "\n".join([f"### {embed['title']}", "", *lines, "", *fields]) + "\n"
 
 
 def case_messages(plan, case, folder):
@@ -271,6 +334,11 @@ def case_messages(plan, case, folder):
     if speed:
         fields += [{"name": "FPS", "value": f"{speed.get('averageFps', 0):.0f} (95%: {speed.get('p95FrameMs', 0):.0f} ms, {speed.get('hitches', 0)} hitches)", "inline": True},
                    {"name": "Memory", "value": f"{speed.get('memoryStartMb')} → {speed.get('memoryEndMb')} MB", "inline": True}]
+    steps = steps_of(case)
+    if steps and case["result"] != "Pass":
+        fields.append({"name": f"Last steps (of {len(steps)})", "value": cut("\n".join(f"`{duration(float(second))}` {cut(name, 100)}" for second, name in steps[-5:]), 1024)})
+    if case.get("warnings"):
+        fields.append({"name": "Odd", "value": cut("\n".join(f"• {cut(warning, 200)}" for warning in case["warnings"]), 1024)})
     if case.get("message"):
         fields.append({"name": "Why", "value": f"```\n{cut(case['message'].replace('```', ''), 1000)}\n```"})
     if case.get("errors"):
@@ -288,6 +356,8 @@ def case_messages(plan, case, folder):
         path = folder / Path(name).name
         if path.is_file() and path.stat().st_size <= MAX_FILE:
             files.append((path.name, path.read_bytes()))
+    if case["result"] != "Pass" and len(files) > 1:
+        files.insert(1, files.pop())   # the picture of the failure first
     yield {"embeds": [embed]}, files[:FILES_PER_MESSAGE]
     for start in range(FILES_PER_MESSAGE, len(files), FILES_PER_MESSAGE):
         yield {"content": f"`{case['id']}`, more pictures"}, files[start:start + FILES_PER_MESSAGE]
@@ -323,7 +393,7 @@ def main():
     except (OSError, ValueError):
         suite["suspects"] = []
     voice = Voice.load(args.config)
-    summary = summary_message(suite, args.run_url, voice, args.login, args.seed)
+    summary = summary_message(suite, args.run_url, voice, args.login, args.seed, args.results)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
             file.write(step_summary(summary))
@@ -341,12 +411,16 @@ def main():
         return 0
     name = f"{'❌' if not suite['passed'] else '⚠️' if suite['suspects'] else '✅'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
     thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
-    thread.post(summary)
-    for plan in suite["plans"]:
+    picture_of_failure = failed_picture(suite, args.results)
+    if picture_of_failure:
+        summary["embeds"][0]["image"] = {"url": f"attachment://{picture_of_failure[0][0]}"}
+    thread.post(summary, picture_of_failure)
+    # What failed comes first; the rest in the order of the suite.
+    for plan in sorted(suite["plans"], key=lambda plan: plan["passed"]):
         folder = args.results / plan["name"]
         if plan["problems"]:
             thread.post(*problem_message(plan, folder))
-        for case in plan["cases"]:
+        for case in sorted(plan["cases"], key=lambda case: case["result"] == "Pass"):
             if case["id"] == "start" and case["result"] == "Pass":
                 continue
             for payload, files in case_messages(plan, case, folder):

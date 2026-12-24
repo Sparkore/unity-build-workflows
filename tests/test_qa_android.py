@@ -24,7 +24,7 @@ CONFIG = {
 
 
 def suite(*cases, problems=(), devices=1):
-    plan = {"name": "plan", "device": "Phone", "problems": list(problems), "cases": [dict({"id": name, "result": result, "log": ["step"]}, **more) for name, result, more in cases]}
+    plan = {"name": "plan", "device": "Phone", "passed": not problems and all(case[1] == "Pass" for case in cases), "problems": list(problems), "cases": [dict({"id": name, "result": result, "log": ["step"]}, **more) for name, result, more in cases]}
     return {"suite": "smoke", "passed": not problems and all(case[1] == "Pass" for case in cases), "seconds": 61, "devices": [{"serial": "1", "name": "Phone"}] * devices, "problems": [], "plans": [plan]}
 
 
@@ -164,6 +164,47 @@ class TestMessages:
         message = results.summary_message(suite(("boss", "Fail", {"message": "no boss"}), ("home", "Pass", {})), "https://run", discord_voice.Voice(CONFIG))
         assert f"<@&{ROLE}>" in message["content"] and message["allowed_mentions"] == {"parse": [], "users": [], "roles": [ROLE]}
         assert "no boss" in message["embeds"][0]["description"] and "1/2" in message["embeds"][0]["title"]
+
+    def test_summary_says_where_it_broke_and_what_is_odd(self):
+        failed = {"title": "All lessons", "message": "Waited 30 s\nstack", "step": "Guide: b", "seconds": 75, "log": ["0.0 == Guide: a", "1.5 tap x", "9.0 == Guide: b"]}
+        given = suite(("tutorial", "Fail", failed), ("home", "Pass", {"warnings": ["tap lost", "tap lost"]}), ("shop", "Pass", {"warnings": ["tap lost"]}))
+        text = results.summary_message(given, "")["embeds"][0]["description"]
+        assert "All lessons" in text and "> Waited 30 s\n" in text and "at step 2, *Guide: b*, after 1m 15s on Phone" in text
+        assert "tap lost ×3 (`home`, `shop`)" in text and text.index("tutorial") < text.index("tap lost") < text.index("✅ Passed")
+
+    def test_summary_names_the_line_that_threw(self):
+        error = {"type": "Exception", "message": "x", "count": 1, "stack": "Lib.Get () (at ./Library/PackageCache/a/B.cs:240)\nGame.Open () (at Assets/Scripts/Shop.cs:152)"}
+        message = results.summary_message(suite(("shop", "Error", {"message": "1 error", "errors": [error]})), "", discord_voice.Voice(CONFIG))
+        assert "> `Assets/Scripts/Shop.cs:152`" in message["embeds"][0]["description"]
+        assert "<@" in message["embeds"][0]["description"] and "<@" not in results.step_summary(message)
+
+    def test_summary_says_which_device_played_what(self, tmp_path):
+        given = suite(("a", "Pass", {"performance": {"frames": 600, "averageFps": 60}}), ("b", "Pass", {"performance": {"frames": 600, "averageFps": 30}}))
+        given["plans"][0]["seconds"] = 90
+        given["plans"].append({"name": "other", "device": "Tablet", "problems": [], "passed": False, "cases": []})
+        given["plans"][0]["passed"] = True
+        given["devices"].append({"serial": "2", "name": "Tablet"})
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/device.json").write_text('[{"pssMb": 700, "temperature": 30}, {"pssMb": 812, "temperature": 36.4}]')
+        fields = {field["name"]: field["value"] for field in results.summary_message(given, "", folder=tmp_path)["embeds"][0]["fields"]}
+        assert fields["📱 Phone"] == "✅ plan 1m 30s\nbusy 1m 30s · 40 FPS · up to 812 MB · 36 °C" and fields["📱 Tablet"].startswith("❌ other")
+
+    def test_long_summary_fits_in_one_message(self):
+        many = [(f"test-{i}", "Fail", {"title": "t" * 200, "message": "m" * 900, "step": "s" * 200, "warnings": [f"w{i}" * 200]}) for i in range(40)] + [(f"ok-{i}", "Pass", {}) for i in range(200)]
+        given = suite(*many)
+        given["devices"] = [{"serial": str(i), "name": f"Phone {i}" + "x" * 300} for i in range(9)]
+        given["plans"] = [dict(given["plans"][0], device=device["name"], name="n" * 90, passed=False) for device in given["devices"] for _ in range(9)]
+        embed = results.summary_message(given, "https://run")["embeds"][0]
+        assert len(embed["description"]) <= 4096 and all(len(field["value"]) <= 1024 and len(field["name"]) <= 256 for field in embed["fields"])
+        assert len(embed["title"]) + len(embed["description"]) + sum(len(field["name"]) + len(field["value"]) for field in embed["fields"]) <= 6000
+
+    def test_picture_of_the_failure_is_shown_first(self, tmp_path):
+        (tmp_path / "plan").mkdir()
+        for name in ("1.jpg", "2-failed.jpg"):
+            (tmp_path / "plan" / name).write_bytes(b"x")
+        given = suite(("ok", "Pass", {"screenshots": ["1.jpg"]}), ("bad", "Fail", {"screenshots": ["1.jpg", "2-failed.jpg"]}))
+        assert [name for name, _ in results.failed_picture(given, tmp_path)] == ["2-failed.jpg"]
+        assert [name for name, _ in next(results.case_messages(given["plans"][0], given["plans"][0]["cases"][1], tmp_path / "plan"))[1]] == ["bad-log.txt", "2-failed.jpg", "1.jpg"]
 
     def test_a_pass_calls_nobody(self):
         message = results.summary_message(suite(("home", "Pass", {})), "", discord_voice.Voice(CONFIG), ["dev"])
