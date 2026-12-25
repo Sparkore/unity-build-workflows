@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.9.0] — 2026-12-25
+
+### Added
+
+- **Unity builds on a Windows runner use the performance cores.** In a power-saving mode, Windows kept a runner service's
+  compilers on the efficiency cores of a hybrid CPU: 24 compilers on 8 slow cores, 16 fast threads idle. `use_fast_cores.py`
+  runs beside the editor and opts its programs out of power throttling. `UNITY_FAST_CORES=0` turns it off.
+
 ## [9.8.0] — 2026-12-25
 
 Everything since 9.0.2, also what the tags 9.1 to 9.7 brought.

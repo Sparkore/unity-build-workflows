@@ -86,6 +86,25 @@ def test_the_unity_mcp_plugin_is_off_unless_the_caller_turns_it_on(tmp_path):
         assert seen.read_text() == expected
 
 
+@pytest.mark.parametrize("host,extra,expected", [
+    ("windows", {}, True), ("windows", {"UNITY_FAST_CORES": "0"}, False), ("darwin", {}, False)])
+def test_fast_cores_helper_runs_on_windows_only(tmp_path, host, extra, expected):
+    """A stand-in python3 records its call; a helper that fails must not fail the build."""
+    seen, bin_dir = tmp_path / "seen", tmp_path / "bin"
+    bin_dir.mkdir()
+    for path, body in ((bin_dir / "python3", f'echo "$@" > "{seen}"; exit 1'), (tmp_path / "Unity", "sleep 1; exit 0")):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    r = subprocess.run(["bash", str(SCRIPT), "--platform", "Android", "--project", "p", "--host-os", host],
+                       capture_output=True, text=True, cwd=tmp_path,
+                       env=dict(os.environ, UNITY_EDITOR=str(tmp_path / "Unity"),
+                                PATH=f"{bin_dir}:{os.environ['PATH']}", **extra))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert seen.exists() is expected
+    if expected:
+        assert "use_fast_cores.py --editor" in seen.read_text()
+
+
 def test_addressables_only(editor):
     _, argv, _ = run(editor, "--addressables-only", "--platform", "Android", "--project", "p",
                      "--addressables-method", "Toolkit.AddressableBuilder.Build", "--log-file", "pre.log")
