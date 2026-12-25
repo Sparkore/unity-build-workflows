@@ -655,13 +655,33 @@ def test_build_templates_embed_assets_and_can_publish_them(path, pipeline_wf, pu
     build = template["jobs"]["build"]
     assert build["with"]["build-addressables"] == "${{ inputs.content == 'Addressables' }}"
     assert build["with"]["embed-assets"] == "${{ startsWith(inputs.content, 'Embed Assets') }}"
-    publish = template["jobs"]["publish-assets"]
-    assert publish["needs"] == "build"
-    assert publish["if"] == "${{ inputs.content == 'Embed Assets + publish' }}"
-    assert publish["uses"].rsplit("@", 1)[1] == build["uses"].rsplit("@", 1)[1] == "v9"
-    assert publish["with"]["toolkit-ref"] == "v9"
-    assert publish["with"]["toolkit-repo"] == build["uses"].split("/.github/")[0]
-    _check_call(publish, publish_wf, f"{path.name} publish-assets")
+    asked = "inputs.content == 'Embed Assets + publish'"
+    jobs = template["jobs"]
+    publish = jobs["publish-content"]
+    assert publish["needs"] == ["content-plan", "build"]
+    assert "needs.build.result == 'success'" in publish["if"] and asked in publish["if"]
+    assert jobs["content-plan"]["if"] == "${{ " + asked + " }}"
+    # A build without content is not skipped with its plan.
+    assert build["needs"] == "content-plan" and build["if"] == "${{ !cancelled() && needs.content-plan.result != 'failure' }}"
+    for name, workflow in (("content-plan", "content-plan.yml"), ("publish-content", None), ("serve-content", "serve-content.yml")):
+        if name not in jobs:
+            continue
+        job = jobs[name]
+        assert job["uses"].rsplit("@", 1)[1] == build["uses"].rsplit("@", 1)[1] == job["with"]["toolkit-ref"] == "v9"
+        assert job["with"]["toolkit-repo"] == build["uses"].split("/.github/")[0]
+        _check_call(job, load(REPO_ROOT / ".github/workflows" / workflow) if workflow else publish_wf, f"{path.name} {name}")
+    # No artifact, and both sides speak of the same release.
+    assert build["with"]["content-transfer"] == publish["with"]["transfer"] == "direct"
+    assert build["with"]["content-release-id"] == "${{ needs.content-plan.outputs.assets-release-id }}"
+    assert publish["with"]["release-id"] == "${{ needs.content-plan.outputs.release-ids }}"
+
+
+def test_development_plays_the_content_it_published_and_a_release_serves_nothing():
+    development, release = (load(path)["jobs"] for path in BUILD_TEMPLATES)
+    assert "serve-content" in development["qa"]["needs"] and "needs.serve-content.result == 'success'" in development["qa"]["if"]
+    assert development["serve-content"]["with"]["env"] == "${{ inputs.environment == 'staging' && 'staging' || 'dev' }}"
+    assert "serve-content" not in release and release["content-plan"]["with"]["with-data"] is False
+    assert "content-data-release-id" not in release["build"]["with"]
 
 
 # ── Transfer: artifact | direct, content-publish, and never failing the build ─

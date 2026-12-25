@@ -167,8 +167,8 @@ def test_choice_inputs_have_no_empty_option(entry):
 def test_entry_point_delegates_to_the_shared_engine(entry):
     key, workflow = entry
     jobs = workflow["jobs"]
-    # One engine job. The only other job allowed is v9's optional publish of the
-    # embedded Assets, itself a bare call to the shared publish-content.yml.
+    # One engine job. The others allowed are the optional remote content (plan, publish, serve), bare calls to shared workflows too.
+    shared = {"content-plan": "content-plan.yml", "publish-content": "publish-content.yml", "serve-content": "serve-content.yml"}
     engine = [j for j in jobs.values() if ENGINE in str(j.get("uses", ""))]
     assert len(engine) == 1, f"{key}: entry point does not call {ENGINE} exactly once"
     for name, job in jobs.items():
@@ -177,8 +177,8 @@ def test_entry_point_delegates_to_the_shared_engine(entry):
         # The QA bot plays the finished build: a bare call to the project's own 13-qa.yml, which calls qa-android.yml.
         if name == "qa" and job.get("uses") == "./.github/workflows/13-qa.yml":
             continue
-        assert name == "publish-assets" and "/.github/workflows/publish-content.yml@" in str(job.get("uses", "")), (
-            f"{key}: job {name!r} is neither the engine call nor the publish-content.yml call"
+        assert name in shared and f"/.github/workflows/{shared[name]}@" in str(job.get("uses", "")), (
+            f"{key}: job {name!r} is neither the engine call nor a call of the remote content"
         )
         assert "steps" not in job, f"{key}: {name} must delegate, not run steps"
 

@@ -111,7 +111,7 @@ def pack(results):
 
 def report(suite, results, build, title, run_url):
     """The summary of the run as Markdown, then what the tests say about their tables."""
-    lines = [f"# {title} {build.get('version', '')} ({build.get('build', '?')})", "", build.get("notes") or "", "", step_summary(summary_message(suite, run_url, folder=results))]
+    lines = [f"# {title} {build.get('version', '')} ({build.get('build', '?')})", "", build.get("notes") or "", "", step_summary(summary_message(suite, run_url, folder=results, build=build))]
     for plan in suite["plans"]:
         text, _ = tables_of(results / plan["name"])
         if text:

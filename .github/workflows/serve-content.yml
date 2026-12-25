@@ -1,0 +1,67 @@
+# serve-content.yml — makes the hub serve published content in dev or staging.
+#
+# Right after publish-content.yml, so nobody has to pick the version in Content > Releases. The hub writes Firebase Remote Config; players
+# get it at their next start. Never prod: that stays a change by hand (or a promote) in the hub, which refuses it from CI too. The hub also
+# keeps a newer version that is already served, and a line that someone set to "Embedded in the app".
+
+name: Serve content (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        description: "Hub environment: dev or staging."
+        required: true
+        type: string
+      hub-url:
+        description: The HUB_CONTENT_REGISTER_URL variable.
+        required: true
+        type: string
+      versions:
+        description: 'The versions output of publish-content.yml: {"assets-Android": "0.11"}.'
+        required: true
+        type: string
+      more-versions:
+        description: 'More of the same, served in the same request: the data-versions output of content-plan.yml.'
+        required: false
+        default: ''
+        type: string
+      toolkit-repo:
+        description: Toolkit repository (owner/repo) the script comes from.
+        required: false
+        default: 'Sparkore/unity-build-workflows'
+        type: string
+      toolkit-ref:
+        description: Toolkit ref the script comes from. Use the same ref as `uses:`.
+        required: false
+        default: 'v9'
+        type: string
+    secrets:
+      HUB_TOKEN:
+        description: The project's CI token of the hub.
+        required: true
+
+jobs:
+  serve:
+    name: Serve in ${{ inputs.env }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout toolkit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.toolkit-repo }}
+          ref: ${{ inputs.toolkit-ref }}
+          path: .toolkit
+          sparse-checkout: scripts/content
+          persist-credentials: false
+      - name: Ask the hub
+        env:
+          HUB_URL: ${{ inputs.hub-url }}
+          HUB_TOKEN: ${{ secrets.HUB_TOKEN }}
+          SERVE_ENV: ${{ inputs.env }}
+          VERSIONS: ${{ inputs.versions }}
+          MORE_VERSIONS: ${{ inputs.more-versions }}
+        run: python3 .toolkit/scripts/content/serve_content.py

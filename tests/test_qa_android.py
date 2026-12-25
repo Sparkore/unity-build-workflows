@@ -15,6 +15,7 @@ import discord_voice  # noqa: E402
 import fetch_firebase_build  # noqa: E402
 import find_suspects  # noqa: E402
 import post_results_discord as results  # noqa: E402
+import report_stats  # noqa: E402
 import report_words  # noqa: E402
 import setup_qa  # noqa: E402
 import upload_results_drive as drive  # noqa: E402
@@ -138,9 +139,25 @@ class TestReport:
         assert results.main() == 0
         return sent
 
-    def test_clean_build_gets_a_tick_and_no_message(self, monkeypatch, tmp_path):
+    def test_report_without_failures_answers_the_build(self, monkeypatch, tmp_path):
         sent = self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})))
-        assert [method for method, _, _ in sent if method != "GET"] == ["PUT"] and "/channels/9/messages/5/reactions/" in sent[-1][1]
+        (method, url, payload), = [one for one in sent if one[0] != "GET"]
+        assert method == "POST" and url.endswith("/channels/9/messages") and payload["message_reference"]["message_id"] == "5"
+        assert "1/1" in payload["embeds"][0]["title"] and payload["allowed_mentions"]["users"] == [] and "Độ ổn định" in json.dumps(payload, ensure_ascii=False)
+
+    @pytest.mark.parametrize("closed", ["messages?limit=50", "/messages"])
+    def test_without_the_message_the_report_goes_to_the_thread_of_the_builds(self, monkeypatch, closed):
+        sent = []
+
+        def send(method, url, payload=None, files=(), token=None):
+            if url.endswith(closed) and token:
+                raise results.DiscordError(403, "Missing Access")
+            sent.append((method, url))
+            return [{"id": "5", "embeds": [{"url": "https://run/1"}]}] if url.endswith("messages?limit=50") else {"channel_id": "9"}
+
+        monkeypatch.setattr(results, "send", send)
+        results.Thread("https://discord/webhook", "token", "123", False).answer_build({"embeds": []}, "https://run/1", "7")
+        assert sent[-1] == ("POST", "https://discord/webhook?wait=true&thread_id=123")
 
     def test_project_can_ask_for_every_build(self, monkeypatch, tmp_path):
         assert any(url.endswith("/threads") for _, url, _ in self.run(monkeypatch, tmp_path, suite(("a", "Pass", {})), config={**CONFIG, "qa": {"report": "always"}}))
@@ -155,7 +172,7 @@ class TestReport:
         posts = [payload for _, _, payload in self.run(monkeypatch, tmp_path, {**clean, "suite": "balance"}, config=config) if payload and "embeds" in payload]
         assert posts[0]["allowed_mentions"]["roles"] == [ROLE] and f"<@&{ROLE}>" in posts[0]["content"] and "https://drive/1" in json.dumps(posts[0])
         assert "27 of 30 chapters" in posts[1]["embeds"][0]["description"]
-        assert not any(url.endswith("/threads") for _, url, _ in self.run(monkeypatch, tmp_path, clean, config=config)), "the other suites stay silent"
+        assert not any(url.endswith("/threads") for _, url, _ in self.run(monkeypatch, tmp_path, clean, config=config)), "the other suites make no thread"
 
     def test_suspicious_build_calls_the_owner_of_the_metric(self, monkeypatch, tmp_path):
         config = {**CONFIG, "owners": {**CONFIG["owners"], "size": ["designers"]}}
@@ -325,7 +342,7 @@ class TestMessages:
         given = suite(*many)
         given["devices"] = [{"serial": str(i), "name": f"Phone {i}" + "x" * 300} for i in range(9)]
         given["plans"] = [dict(given["plans"][0], device=device["name"], name="n" * 90, passed=False) for device in given["devices"] for _ in range(9)]
-        embed = results.summary_message(given, "https://run")["embeds"][0]
+        embed = results.brief_message(given, "https://run", build={"version": "1", "build": "7", "sizeMb": 9}, commit="c" * 900)["embeds"][0]
         assert len(embed["description"]) <= 4096 and all(len(field["value"]) <= 1024 and len(field["name"]) <= 256 for field in embed["fields"])
         assert len(embed["title"]) + len(embed["description"]) + sum(len(field["name"]) + len(field["value"]) for field in embed["fields"]) <= 6000
 
@@ -440,6 +457,53 @@ class TestMessages:
         thread.open("Build 7", {"embeds": []}, "")
         assert ("POST", f"{results.API}/channels/9/threads") in sent and thread.webhook == "https://discord/webhook"
 
+
+
+class TestStats:
+    """The figures of the report."""
+    FAST = {"frames": 900, "averageFps": 60, "p95FrameMs": 17, "worstFrameMs": 200, "hitches": 1, "memoryEndMb": 600}
+    SLOW = {"frames": 900, "averageFps": 30, "p95FrameMs": 50, "worstFrameMs": 1900, "hitches": 9, "memoryEndMb": 700}
+
+    def fields(self, given, folder=None, build=None):
+        return {field["name"].split(" ", 1)[1]: field["value"] for field in report_stats.fields(given, build or {}, folder, report_words.words("en"))}
+
+    def test_a_good_run(self, tmp_path):
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/device.json").write_text('[{"pssMb": 900, "temperature": 36}, {"pssMb": 1100, "temperature": 36}]')
+        (tmp_path / "usual.json").write_text('{"fps": 47, "size": 150}')
+        given = suite(("start", "Pass", {"seconds": 15, "performance": {**self.SLOW, "averageFps": 5}}), ("a", "Pass", {"seconds": 40, "performance": self.FAST}), ("b", "Pass", {"seconds": 35, "performance": self.SLOW}),
+                      ("start", "Pass", {"seconds": 12, "launch": 1}), ("c", "Pass", {"seconds": 1, "launch": 1, "performance": {**self.SLOW, "frames": 9, "averageFps": 1}}))
+        given["devices"] = [{"serial": "127.0.0.1:16448", "name": "Phone"}]
+        found = self.fields(given, tmp_path, {"sizeMb": 154})
+        assert "Crash: **0**" in found["Stability"] and "ANR: **0**" in found["Stability"] and "2 launches, 1m 43s" in found["Stability"]
+        assert "**45 FPS** on average (usually 47)" in found["Performance"] and "**30 FPS** `b`" in found["Performance"] and "**1.9 s**" in found["Performance"] and "0.1 s: **10**" in found["Performance"]
+        assert "highest: **1100 MB**" in found["Resources"] and "Home: **15 s**" in found["Resources"] and "Home: **12 s**" in found["Resources"] and "**154 MB** (usually 150)" in found["Resources"]
+        assert "Emulator Phone" in found["Devices"] and "not what a phone reaches" in found["Devices"] and "°C" not in found["Devices"]
+
+    def test_a_crash_an_anr_and_a_hang_are_counted(self, tmp_path):
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/crash-0.txt").write_text("F libc : Fatal signal 11 (SIGSEGV), code 1")
+        given = suite(("a", "Died", {"message": "The game ended in the step 'x'"}), problems=["Launch 0: the game died", "ANR: 12-24 E ActivityManager: ANR in com.x", "Launch 1: no sign of life for 600 s"])
+        found = self.fields(given)
+        assert all(f"🔴 {name}: **1**" in found["Stability"] for name in ("Crash", "ANR", "Hang")) and "2 launches" in found["Stability"]
+        embed = results.brief_message(given, "", folder=tmp_path)["embeds"][0]
+        assert "3 to fix" in embed["title"] and "Fatal signal 11 (SIGSEGV)" in embed["description"] and "(ANR)" in embed["description"]
+
+    def test_a_run_that_did_not_start_has_no_figures(self):
+        assert report_stats.fields({"suite": "", "passed": False, "seconds": 0, "devices": [], "plans": [], "problems": ["x"]}, {}, None, report_words.words("en")) == []
+
+    def test_java_crash_names_the_exception(self, tmp_path):
+        (tmp_path / "crash-0.txt").write_text("E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: java.lang.OutOfMemoryError: no room\n")
+        assert report_stats.crash_cause(tmp_path) == "java.lang.OutOfMemoryError: no room"
+
+    def test_usual_needs_builds_with_the_same_tests(self):
+        def build(number, fps, **more):
+            return {"build": str(number), "values": {"fps|a|d1": fps, "fps|b|d2": fps + 10, **more}}
+
+        now = {"fps|a|d2": 10, "fps|b|d1": 10, "size||": 9}
+        history = {"builds": [build(1, 40), build(2, 50), build(3, 60), build(4, 1, **{"fps|c|d1": 1}), build(9, 5)]}
+        assert find_suspects.usual(now, "9", history) == {"fps": 55}
+        assert find_suspects.usual(now, "9", {"builds": history["builds"][:2]}) == {}
 
 
 class TestWords:
