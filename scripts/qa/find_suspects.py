@@ -3,7 +3,7 @@
 
   find_suspects.py --results qa-out/<run> --build build.json --config <project>/qa.json --history <file>
 
-Writes suspects.json next to suite.json (read by post_results_discord.py). Never fails a run: every test can pass and a build still be
+Writes suspects.json, and usual.json with what the last builds had, next to suite.json (read by post_results_discord.py). Never fails a run: every test can pass and a build still be
 suspect. The history is a small file on the runner PC, outside the checkout; no GitHub cache. Compared with the median of the last
 builds, for the same test on the same device, once there are MIN_BUILDS of them.
 
@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 
 KEEP, MIN_BUILDS = 15, 5
+MIN_USUAL = 3   # builds before "usually" is said
 METRICS = {
     "size": {"title": "Build size", "unit": "MB", "percent": 5, "least": 5},
     "fps": {"title": "FPS", "unit": "fps", "percent": 15, "least": 5, "builds": 2, "lower": True},
@@ -60,6 +61,23 @@ def measure(suite, build, results):
         except (OSError, ValueError):
             pass
     return values
+
+
+def overall(values):
+    """One figure per metric for the whole run, and the tests it is made of."""
+    found = {}
+    for key, value in values.items():
+        metric, test, _ = key.split("|", 2)
+        found.setdefault(metric, []).append((test, value))
+    how = {"fps": statistics.mean, "hitches": sum, "memory": max, "load": max, "size": max}
+    return {metric: (how[metric](value for _, value in tests), sorted(test for test, _ in tests)) for metric, tests in found.items() if metric in how}
+
+
+def usual(values, number, history):
+    """{metric: median of the last builds}, only of builds that played the same tests."""
+    now, builds = overall(values), [overall(entry["values"]) for entry in history.get("builds", []) if entry["build"] != number]
+    before = {metric: [build[metric][0] for build in builds if metric in build and build[metric][1] == tests] for metric, (_, tests) in now.items()}
+    return {metric: round(statistics.median(seen), 1) for metric, seen in before.items() if len(seen) >= MIN_USUAL}
 
 
 def rules_of(config):
@@ -135,7 +153,9 @@ def main():
         print("No results to compare")
         return 0
     history = read(args.history)
-    found = compare(measure(suite, build, args.results), str(build.get("build") or "?"), history, rules_of(read(args.config)))
+    values, number = measure(suite, build, args.results), str(build.get("build") or "?")
+    (args.results / "usual.json").write_text(json.dumps(usual(values, number, history)), encoding="utf-8")
+    found = compare(values, number, history, rules_of(read(args.config)))
     args.history.parent.mkdir(parents=True, exist_ok=True)
     part = args.history.with_suffix(".part")
     part.write_text(json.dumps(history, indent=1), encoding="utf-8")

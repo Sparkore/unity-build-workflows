@@ -122,6 +122,8 @@ concurrency:
 jobs:
   build:
     name: Release
+    needs: content-plan
+    if: ${{ !cancelled() && needs.content-plan.result != 'failure' }}
     uses: Cuvara/unity-build-workflows/.github/workflows/unity-pipeline.yml@v9
     secrets: inherit
     with:
@@ -132,12 +134,11 @@ jobs:
       environment: production
       build-addressables: ${{ inputs.content == 'Addressables' }}
       embed-assets: ${{ startsWith(inputs.content, 'Embed Assets') }}
-      # Upload the embedded Assets for publishing only when they will be published.
-      # The default transfer is a GitHub artifact (Actions storage quota). To skip it, add
-      # content-transfer: direct, content-targets: vars.CONTENT_TARGETS and a content-release-id
-      # shared by every platform, pass CONTENT_STORAGE_CREDENTIALS, and call publish-content.yml
-      # with transfer: direct, release-id and staged-platforms (docs/REMOTE_CONTENT.md#transfer).
+      # The build jobs upload the content straight to the storages: no GitHub artifact, whose monthly quota a few builds use up.
       content-publish: ${{ inputs.content == 'Embed Assets + publish' }}
+      content-transfer: direct
+      content-targets: ${{ vars.CONTENT_TARGETS }}
+      content-release-id: ${{ needs.content-plan.outputs.assets-release-id }}
       run-tests: ${{ inputs.run-tests }}
       test-mode: ${{ inputs.test-mode }}
       unity-version: ${{ inputs.unity-version }}
@@ -147,13 +148,26 @@ jobs:
       build-engine: ${{ inputs.build-engine != 'auto' && inputs.build-engine || '' }}
       runner-labels: ${{ inputs.runner-labels }}
 
+  # One Assets release id for every platform, only with "+ publish".
+  content-plan:
+    name: Content
+    if: ${{ inputs.content == 'Embed Assets + publish' }}
+    uses: Cuvara/unity-build-workflows/.github/workflows/content-plan.yml@v9
+    with:
+      targets: ${{ vars.CONTENT_TARGETS }}
+      project: ${{ vars.CONTENT_PROJECT }}
+      platforms: ${{ inputs.platform == 'All' && (vars.CONTENT_PLATFORMS || 'Android,iOS') || inputs.platform }}
+      with-data: false
+      toolkit-repo: 'Cuvara/unity-build-workflows'
+      toolkit-ref: 'v9'   # same ref as `uses:` above
+
   # Remote content: the Assets every player of this run embeds, published as one Assets version
   # ({assetSchema}.{n}, one number for every platform) so the hub can serve them. Runs only when
   # every build succeeded. Serving is chosen in the hub, never here.
-  publish-assets:
-    name: Publish Assets
-    needs: build
-    if: ${{ inputs.content == 'Embed Assets + publish' }}
+  publish-content:
+    name: Publish content
+    needs: [content-plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.content == 'Embed Assets + publish' }}
     uses: Cuvara/unity-build-workflows/.github/workflows/publish-content.yml@v9
     with:
       targets: ${{ vars.CONTENT_TARGETS }}
@@ -162,6 +176,9 @@ jobs:
       toolkit-repo: 'Cuvara/unity-build-workflows'
       # Same ref as `uses:` above: the workflow and the script it runs come from one release.
       toolkit-ref: 'v9'
+      transfer: direct
+      release-id: ${{ needs.content-plan.outputs.release-ids }}
+      staged-platforms: ${{ inputs.platform == 'All' && (vars.CONTENT_PLATFORMS || 'Android,iOS') || inputs.platform }}
     secrets:
       CONTENT_STORAGE_CREDENTIALS: ${{ secrets.CONTENT_STORAGE_CREDENTIALS }}
       HUB_TOKEN: ${{ secrets.HUB_TOKEN }}

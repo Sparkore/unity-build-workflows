@@ -184,6 +184,23 @@ content-hashed and unreferenced, and a staging folder whose publish never ran is
 served. Add an R2 lifecycle rule that expires `_staging/` after a few days (e.g. 7) to
 remove them.
 
+### Build, publish, serve, test
+
+An app with `embed-assets` plays what the hub serves, not the copy inside it. So a staging build is only tested as a whole when its
+content is served first. `consumer-10-build-development.yml` with `Embed Assets + publish` does it in this order:
+
+| Job | Shared workflow | What |
+|---|---|---|
+| Content | `content-plan.yml` | one Assets release id for every platform. Compares the data files (`data-paths`) with the commit of the newest data version: the same = `data-versions`, changed = `data-release-id` |
+| Build | `unity-pipeline.yml` | builds the app, uploads its Assets, and its data when that changed (`content-data-release-id`), straight to the storages |
+| Publish | `publish-content.yml` | numbers and registers them, only when every platform was built |
+| Serve | `serve-content.yml` | asks the hub to serve them in dev or staging. The hub refuses prod, keeps a newer version that is served already, and a line set to the copy in the app |
+| QA | `13-qa.yml` | plays the app; not at all when serving failed, because it would play older content |
+
+Needs the variables `CONTENT_TARGETS`, `CONTENT_PROJECT` and `HUB_CONTENT_REGISTER_URL`, the secrets
+`CONTENT_STORAGE_CREDENTIALS` and `HUB_TOKEN`, and `CONTENT_PLATFORMS` when `All` is not `Android,iOS`. A release build
+publishes its Assets the same way and serves nothing: production is chosen in the hub.
+
 ### Content update against a baseline
 
 Bundles built from one commit on Windows and on macOS differ (shader compiler and
@@ -236,10 +253,10 @@ python3 scripts/content/publish_content.py fetch-baseline --root ServerData --pr
   `allow-schema-break`.
 - `consumer-10-build-development.yml` and `consumer-11-build-release.yml` take the choice
   `content`: `Addressables` (the old `build-addressables`), `Embed Assets` (embed the
-  current Assets in the players) or `Embed Assets + publish` (then publish those Assets
-  as an Assets version, so the hub can serve them).
+  current Assets in the players) or `Embed Assets + publish` (then publish them as an Assets
+  version; a development or staging build also publishes changed data and has both served).
 
-Serving is chosen in the hub.
+What production serves is chosen in the hub.
 
 ## Storages: `CONTENT_TARGETS`
 

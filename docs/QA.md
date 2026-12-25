@@ -12,7 +12,20 @@ build ──> Firebase App Distribution ──> qa-android.yml on the PC with th
 | The game's scenarios and `qa.json` (suites) | the game's repository |
 | CI job, Firebase download, Discord, set-up scripts | here: `qa-android.yml`, `scripts/qa/` |
 
-In Discord: a thread for the build with the build itself and a short summary: each failure in one sentence, who is called, which tests could not run because of it, what passed but was odd, and which remote content was played (from the game's `[RemoteContent]` log line). Then **one message for each failure**: what happened in plain words (`scripts/qa/report_words.py`, in the language of `discord.json`), what the bot was doing, its own words, and the one picture of that moment. Tests that passed get no message. A crash or a hang adds the crash log or the last picture.
+In Discord: **one report per build**, with everything to judge it by without opening a link:
+
+| Part | What |
+|---|---|
+| Top | passed / total; each failure in one sentence and who is called; which tests could not run because of it; what passed but was odd |
+| Stability | crashes, ANRs, hangs, errors that the game logged (and the known ones that are allowed), launches and time played |
+| Performance | average FPS, the test with the lowest, the slowest 5% of frames (p95), stutters over 0.1 s, the longest one |
+| Resources | the app's highest memory and Unity's part, time to the Home at the first and the next start, APK size |
+| Tests, devices, build | passed per plan, figures per device (an emulator is named as one), version, commit, and which remote content was played (from the game's `[RemoteContent]` log line) |
+
+A figure has "(usually 54)" behind it when at least three earlier builds played the same tests in the same environment. The report has no limits of its own: only a failed test or a [suspicious](#suspicious) figure calls somebody.
+
+- **Nothing failed:** the report is a reply to CI's message about the build, in the thread where people take the build from.
+- **A test failed:** a thread of its own (see [The Discord channel](#the-discord-channel)) with the build and the report. Then **one message for each failure**: what happened in plain words (`scripts/qa/report_words.py`, in the language of `discord.json`), what the bot was doing, its own words, and the one picture of that moment. Tests that passed get no message of their own. A crash or a hang adds the crash log or the last picture.
 
 Discord cannot fold a message (a webhook cannot answer a button either), so what is only sometimes needed is a link to [Google Drive](#results-in-google-drive): the pictures of every step, the logs, the full report with FPS, memory and what each device played. Without Drive the log is attached to the failure. The full report is also on the run's page. Nothing is stored in GitHub artifacts or caches.
 
@@ -74,7 +87,7 @@ The bot: [discord.com/developers](https://discord.com/developers/applications) >
 
 ## When there is a thread
 
-Only when somebody has to look: a test failed, or a figure got worse. A clean build gets a tick on CI's build message (the bot needs Add Reactions for it) and its summary on the run's page. `"qa": {"report": "always"}` in `.github/discord.json` brings back a thread for every build.
+Only when a test failed. Every other build gets its report as a reply to CI's build message; when a figure got worse, that reply calls the owners. Without the bot, or when the message is not found, the report goes to the platform's thread (`threads` in `discord.json`), else to the webhook's channel. `"qa": {"report": "always"}` in `.github/discord.json` brings back a thread for every build.
 
 A suite can have its own rule. Tests that make figures and not only pass or fail are read every time, by the same people:
 
@@ -88,7 +101,7 @@ A suite can have its own rule. Tests that make figures and not only pass or fail
 
 ## Results in Google Drive
 
-Discord is for the day, Drive for looking back. With the variable `QA_DRIVE_FOLDER` every run is kept, also a clean one that has no thread, and the summary on Discord links to it:
+Discord is for the day, Drive for looking back. With the variable `QA_DRIVE_FOLDER` every run is kept, also a clean one, and the report on Discord links to it:
 
 ```
 <QA_DRIVE_FOLDER> / Staging / Staging 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, a folder per failed test (pictures in order, log.txt), results.zip (everything)
@@ -113,7 +126,7 @@ Set it up once:
 
 The account can then change everything in this folder and nothing else in the drive. When something is missing, the run has a warning with the account's e-mail; the tests and the Discord report go on.
 
-**Suspicious** (`scripts/qa/find_suspects.py`) means worse than the median of the last builds, same test, same device, from the 6th build on:
+<a id="suspicious"></a>**Suspicious** (`scripts/qa/find_suspects.py`) means worse than the median of the last builds, same test, same device, from the 6th build on:
 
 | Metric | Reported when | Builds in a row |
 |---|---|---|

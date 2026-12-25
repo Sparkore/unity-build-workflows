@@ -10,13 +10,25 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.8.0] — 2026-12-25
+
+Everything since 9.0.2, also what the tags 9.1 to 9.7 brought.
+
 ### Changed
 
 - **Unity-MCP is off in native builds and tests.** `run_unity_player.sh` sets `UNITY_MCP_DISABLE=1`, the plugin's own
   switch: it rewrote its scripting defines at every editor start, so all C# compiled again. `UNITY_MCP_DISABLE=0` keeps it on.
 
+- **Templates 10 and 11 hand their content over directly.** `Embed Assets + publish` no longer uses GitHub artifacts, and in
+  template 10 it also publishes changed data and has both served before QA plays. Copy the new jobs to get it.
+
 ### Added
 
+- **The QA report on Discord has the figures.** Stability (crashes, ANRs, hangs, logged errors), frame rate, memory, start time,
+  size, devices and the build, with what the last builds had. A build without a failed test gets it as a reply to CI's build
+  message instead of a tick; a failed one keeps its thread. docs/QA.md.
+- **`content-plan.yml` and `serve-content.yml`.** What an app build has to publish (is the data the same as in the newest version?),
+  and having the hub serve it in dev or staging. docs/REMOTE_CONTENT.md, "Build, publish, serve, test".
 - **QA bot after a build (Android).** `qa-android.yml` takes the APK from Firebase App
   Distribution, plays a suite of the project's `qa.json` on the emulators and phones of a
   self-hosted PC (Core's `DebugModule/QA`), and posts to Discord: a thread per build, the

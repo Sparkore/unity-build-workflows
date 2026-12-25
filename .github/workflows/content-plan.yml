@@ -1,0 +1,123 @@
+# content-plan.yml — what remote content an app build has to publish.
+#
+# Runs before the build and costs one short job. It makes one Assets release id for every platform (so publish-content.yml numbers them as
+# one version), and compares the project's data files with the commit the newest published data version was built from:
+#
+#   the same     data-versions names that version: serve it again, publish nothing
+#   changed      data-release-id: the build keeps the data that it embeds anyway (content-data-release-id) and it is published with the Assets,
+#                so changed data needs no Unity start of its own
+#
+# Used as: content-plan -> unity-pipeline (embed-assets, content-transfer: direct) -> publish-content -> serve-content -> QA.
+# docs/REMOTE_CONTENT.md, "Build, publish, serve, test". Template: consumer-10-build-development.yml.
+
+name: Content plan (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: The CONTENT_TARGETS variable (docs/REMOTE_CONTENT.md).
+        required: true
+        type: string
+      project:
+        description: The project's folder on the storages, as in RemoteContentConfig.
+        required: true
+        type: string
+      platforms:
+        description: Platforms of the build, e.g. "Android,iOS" (or "Android + iOS").
+        required: true
+        type: string
+      project-path:
+        description: Folder of the Unity project in the repository.
+        required: false
+        default: '.'
+        type: string
+      data-paths:
+        description: >-
+          Files and folders the data release is made of, one per line, from the Unity project's folder. {version} is the active blueprint
+          version. Empty = Core's defaults.
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: >-
+          Whether this build publishes at all. The output of the same name repeats it, so the jobs after this one share one condition.
+          false still makes an Assets release id, for apps that embed them.
+        required: false
+        default: true
+        type: boolean
+      with-data:
+        description: Look at the data as well. false makes the Assets release id only.
+        required: false
+        default: true
+        type: boolean
+      toolkit-repo:
+        description: Toolkit repository (owner/repo) the script comes from.
+        required: false
+        default: 'Sparkore/unity-build-workflows'
+        type: string
+      toolkit-ref:
+        description: Toolkit ref the script comes from. Use the same ref as `uses:`.
+        required: false
+        default: 'v9'
+        type: string
+    outputs:
+      publish:
+        description: The input, "true" or "false".
+        value: ${{ jobs.plan.outputs.publish }}
+      assets-release-id:
+        description: For content-release-id of unity-pipeline.yml.
+        value: ${{ jobs.plan.outputs.assets-release-id }}
+      data-release-id:
+        description: For content-data-release-id of unity-pipeline.yml. Empty = the data has not changed.
+        value: ${{ jobs.plan.outputs.data-release-id }}
+      release-ids:
+        description: Both, for release-id of publish-content.yml.
+        value: ${{ jobs.plan.outputs.release-ids }}
+      data-versions:
+        description: 'The data has not changed: the versions to serve again, {"data-Android": "0.0.2.4"}. For more-versions of serve-content.yml.'
+        value: ${{ jobs.plan.outputs.data-versions }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ inputs.publish }}
+      assets-release-id: ${{ steps.ids.outputs.assets-release-id }}
+      data-release-id: ${{ steps.data.outputs.release-id }}
+      release-ids: ${{ steps.ids.outputs.assets-release-id }}${{ steps.data.outputs.release-id != '' && format(',{0}', steps.data.outputs.release-id) || '' }}
+      data-versions: ${{ steps.data.outputs.versions }}
+    steps:
+      - id: ids
+        run: echo "assets-release-id=a-$(date -u +%Y%m%d-%H%M%S)-$(openssl rand -hex 3)" >> "$GITHUB_OUTPUT"
+      - name: Checkout the project's settings
+        if: ${{ inputs.publish && inputs.with-data }}
+        uses: actions/checkout@v4
+        with:
+          path: project
+          filter: blob:none
+          sparse-checkout: ${{ inputs.project-path == '.' && 'Assets/Resources' || format('{0}/Assets/Resources', inputs.project-path) }}
+      - name: Checkout toolkit
+        if: ${{ inputs.publish && inputs.with-data }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.toolkit-repo }}
+          ref: ${{ inputs.toolkit-ref }}
+          path: .toolkit
+          sparse-checkout: scripts/content
+          persist-credentials: false
+      - id: data
+        name: Has the data changed?
+        if: ${{ inputs.publish && inputs.with-data }}
+        working-directory: project
+        env:
+          CONTENT_TARGETS: ${{ inputs.targets }}
+          CONTENT_PROJECT: ${{ inputs.project }}
+          PLATFORMS: ${{ inputs.platforms }}
+          UNITY_PROJECT: ${{ inputs.project-path }}
+          DATA_PATHS: ${{ inputs.data-paths }}
+        run: python3 ../.toolkit/scripts/content/plan_data.py

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Posts a suite's results to Discord: a thread for the build with the build itself, a short summary, then one message for each failure: what
-happened in plain words, one picture, and a link to the rest. Tests that passed get no message.
+"""Posts a suite's results to Discord. Nothing failed: one report as an answer to CI's message about the build. Something failed: a thread
+with the build, the same report, then one message for each failure: what happened in plain words, one picture, and a link to the rest.
+The report has everything to judge a build by without opening a link: stability, frame rate, memory, tests, devices (report_stats.py).
 
   post_results_discord.py --results qa-out/<run> --build build.json --config .github/discord.json --title Development --run-url https://...
 
@@ -12,12 +13,12 @@ Environment:
 
 Discord lets a webhook make threads in forum channels only. In a text channel the bot makes the thread, and forwards the message in
 which CI announced the build (found by --run-url); the webhook posts everything else. Without the bot the build is posted again.
-A clean run posts nothing ("qa": {"report": "always"} in the config changes that): a thread means that somebody has to look.
+A thread means that somebody has to look; "qa": {"report": "always"} in the config makes one for every build.
 A suite can have its own rule: "suites": {"balance": {"report": "always", "who": ["gd"]}} brings a thread every time and calls these people.
 Discord cannot fold a message, so whatever is only sometimes needed (every picture, the logs, what passed, how each device ran) is a link to
 Google Drive (upload_results_drive.py). Without Drive the log is attached to the failure.
 Tables and notes that the tests leave in their plan's folder (*.csv, *-summary.txt) come right after the summary.
-suspects.json of find_suspects.py, when it is there, makes a run worth a thread although every test passed.
+suspects.json of find_suspects.py, when it is there, is shown in the report, and its owners are called.
 --config: the tone of the messages and who is called when a test fails (scripts/common/discord_voice.py).
 The summary also goes to the run's page on GitHub (GITHUB_STEP_SUMMARY). No artifact and no cache is used.
 --dry-run prints the messages. Only the Python standard library is used.
@@ -27,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "common"))
 from discord_voice import Voice, mentions  # noqa: E402
+from report_stats import crash_cause, fields as stats_fields  # noqa: E402
 from report_words import explain, reasons, words  # noqa: E402
 
 API = "https://discord.com/api/v10"
@@ -171,17 +173,26 @@ class Thread:
                     return place, message
         return None, None
 
-    def mark_clean(self, run_url, number):
-        """A clean build gets no thread, only a tick on CI's message: tells "played, nothing found" from "not played"."""
-        if not self.token or not self.webhook or self.dry:
-            return
-        try:
-            self.build_channel = send("GET", self.webhook)["channel_id"]
-            place, message = self.find_build_message("", run_url, number)
-            if message:
-                send("PUT", f"{API}/channels/{place}/messages/{message}/reactions/%E2%9C%85/@me", {}, token=self.token)
-        except DiscordError as error:
-            print(f"The build's message has no tick (the bot may need Add Reactions). {error}")
+    def answer_build(self, payload, run_url, number):
+        """The report of a run without failures: an answer to CI's message about the build, where people take the build from. Without the
+        bot or the message it goes to the thread of the builds."""
+        payload.setdefault("allowed_mentions", {"parse": []})
+        if self.dry:
+            print("### answer to the build's message")
+            return self.post(payload)
+        if not self.webhook:
+            raise DiscordError(0, "DISCORD_WEBHOOK_URL is not set, so the build's message cannot be found")
+        self.id = self.fallback or None
+        if self.token:
+            try:
+                self.build_channel = send("GET", self.webhook)["channel_id"]
+                place, message = self.find_build_message("", run_url, number)
+                if message:
+                    return send("POST", f"{API}/channels/{place}/messages", dict(payload, message_reference={"message_id": message, "channel_id": place, "fail_if_not_exists": False}), token=self.token)
+                print("CI's message about this build was not found, the report goes to the thread of the builds")
+            except DiscordError as error:
+                print(f"::warning title=QA report is not an answer::The bot needs Send Messages (in Threads) and Read Message History in the build channel. {error}")
+        self.post(payload)
 
     def address(self):
         query = {"wait": "true"}
@@ -290,7 +301,8 @@ def content_of(suite, folder, say):
         except OSError:
             continue
         for _, assets, _, _, data, _, _ in CONTENT.findall(text):
-            found.append(f"{say['assets']} {assets or say['built_in']}, {say['data']} {data or say['built_in']}")
+            assets, data = (say["built_in"] if version in ("", "embedded") else version for version in (assets, data))
+            found.append(f"{say['assets']} {assets}, {say['data']} {data}")
     return " / ".join(dict.fromkeys(found))
 
 
@@ -316,7 +328,7 @@ def device_fields(suite, folder):
     return fields[:5]
 
 
-def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
+def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, build=None):
     """Everything about the run, for its page on GitHub and the report in Drive: what broke and where; what is odd; what is fine, and who played what."""
     voice = voice or Voice()
     suspects = suite.get("suspects") or []
@@ -354,7 +366,7 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
         parts.append(cut("**✅ Passed**\n" + " · ".join(passed_names), 800))
     embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{len(cases)}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
              "description": "\n\n".join(filter(None, parts)),
-             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
+             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *stats_fields(suite, build or {}, folder, words("en"))[:3], *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
     if folder and drive_link(folder):
         embed["fields"].insert(1, {"name": "Kept in", "value": f"[Google Drive]({drive_link(folder)})", "inline": True})
     if run_url:
@@ -369,14 +381,19 @@ def failures_of(suite):
     return [(plan, case) for plan in suite["plans"] for case in plan["cases"] if case["result"] not in ("Pass", "NotRun")]
 
 
+def problems_of(plan):
+    """What went wrong around the tests, without the crash that a test already tells about."""
+    return [problem for problem in plan["problems"] if "the game died" not in problem or not any(case["result"] == "Died" for case in plan["cases"])]
+
+
 def source_of(case):
     """The project's own line that threw, or ''."""
     found = (re.search(r"Assets/[^\s:()]+\.cs:\d+", error.get("stack") or "") for error in case.get("errors") or [])
     return next((match[0] for match in found if match), "")
 
 
-def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
-    """The summary on Discord, short enough for a phone: how many passed, each failure in a sentence, who is called, where the rest is."""
+def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, build=None, kind="", commit=""):
+    """The report on Discord: how many passed, each failure in a sentence and who is called, then the figures, and where the rest is."""
     voice = voice or Voice()
     say, suspects, lines = words(voice.language), suite.get("suspects") or [], []
     cases = [case for plan in suite["plans"] for case in plan["cases"]]
@@ -387,7 +404,10 @@ def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
         return f" → {text}" if text else ""
 
     lines += [f"⚠️ {cut(problem, 200)}" for problem in suite["problems"]]
-    lines += [f"⚠️ **{plan['name']}**: {cut(problem, 200)}" for plan in suite["plans"] for problem in plan["problems"]]
+    for plan in suite["plans"]:
+        lines += [f"⚠️ **{plan['name']}**: {cut(explain(problem, voice.language), 200)}" for problem in problems_of(plan)]
+        cause = crash_cause(folder / plan["name"]) if folder else ""
+        lines += [f"> `{cut(cause, 160).replace('`', chr(39))}`"] if cause else []
     for number, (_, case) in enumerate(failures[:MOST_FAILURES], 1):
         lines.append(f"**{number}. `{case['id']}`**{team((case['id'], error_text(case)))}\n{cut(' '.join(reasons(case.get('message'), voice.language, 2)) or case['result'], 300)}")
     if len(failures) > MOST_FAILURES:
@@ -405,14 +425,19 @@ def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None):
     links = [f"[📁 {say['all']}]({drive})" if drive else "", f"[{say['ci']}]({run_url})" if run_url else ""]
 
     passed = say["passed"].format(passed=sum(case["result"] == "Pass" for case in cases), total=len(cases))
-    broken = say["failures"].format(count=len(failures) + sum(len(plan["problems"]) for plan in suite["plans"]) + len(suite["problems"]))
+    broken = say["failures"].format(count=len(failures) + sum(len(problems_of(plan)) for plan in suite["plans"]) + len(suite["problems"]))
     title = f"{'❌' if not suite['passed'] else '⚠️' if suspects else '✅'} QA {suite['suite']} · {passed}" + (f" · {broken}" if not suite["passed"] else f" · {say['suspicious']}" if suspects else "")
     embed = {"title": cut(title, 250), "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
-             "description": "\n\n".join(filter(None, [cut("\n\n".join(lines), 3400), " · ".join(filter(None, links))])),
-             "footer": {"text": cut(", ".join([duration(suite["seconds"]), *dict.fromkeys(device["name"] for device in suite["devices"])]), 500)}}
+             "footer": {"text": f"QA {duration(suite['seconds'])}"}}
+    embed["fields"] = stats_fields(suite, build or {}, folder, say)
+    name = " ".join(filter(None, [kind, (build or {}).get("version"), f"({build['build']})" if (build or {}).get("build") else ""]))
     content = content_of(suite, folder, say)
-    if content:
-        embed["fields"] = [{"name": say["content"], "value": cut(content, 1000)}]
+    facts = "\n".join(filter(None, [f"**{name}**" if name else "", cut(commit, 300), f"{say['content']}: {content}" if content else ""]))
+    if facts:
+        embed["fields"].append({"name": f"📦 {say['build']}", "value": cut(facts, 700)})
+    # A message has 6000 characters: the figures stay, a long list of failures is cut (each has its own message as well).
+    room = 5900 - len(json.dumps([embed, links], ensure_ascii=False))
+    embed["description"] = "\n\n".join(filter(None, [cut("\n\n".join(lines), min(room, 3400)), " · ".join(filter(None, links))]))
     topics = [*failed_topics(suite), *(one["metric"] for one in suspects)] if not suite["passed"] or suspects else []
     called, allowed = mentions(dict.fromkeys([*(voice.who(topics, logins) if topics else []), *voice.readers(suite["suite"])]))
     return {"content": " ".join(filter(None, [voice.line(event_of(suite), seed), called])), "embeds": [embed], "allowed_mentions": allowed}
@@ -496,7 +521,7 @@ def main():
     voice = Voice.load(args.config)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
-            file.write(step_summary(summary_message(suite, args.run_url, voice, folder=args.results)))
+            file.write(step_summary(summary_message(suite, args.run_url, voice, folder=args.results, build=build)))
 
     webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
     token, channel = os.environ.get("DISCORD_BOT_TOKEN", "").strip(), os.environ.get("DISCORD_QA_CHANNEL", "").strip()
@@ -505,13 +530,14 @@ def main():
         return 0
 
     thread = Thread(webhook, token, os.environ.get("DISCORD_THREAD_ID", "").strip(), args.dry_run, channel)
-    if suite["passed"] and not suite["suspects"] and not voice.reports_clean(suite["suite"]):
-        thread.mark_clean(args.run_url, build.get("build", ""))
-        print("Nothing found: no thread on Discord, the summary is on the run's page")
+    report = brief_message(suite, args.run_url, voice, args.login, args.seed, args.results, build, args.title, args.commit)
+    if suite["passed"] and not voice.reports_clean(suite["suite"]):
+        thread.answer_build(report, args.run_url, build.get("build", ""))
+        print("Nothing failed: the report is an answer to the build's message")
         return 0
     name = f"{'❌' if not suite['passed'] else '⚠️' if suite['suspects'] else '✅'} {args.title} {build.get('version', '')} ({build.get('build', '?')}) · QA {suite['suite']}"
     thread.open(name, build_message(build, args.title, args.commit, args.run_url), args.run_url, build.get("build", ""))
-    thread.post(brief_message(suite, args.run_url, voice, args.login, args.seed, args.results))
+    thread.post(report)
     is_kept = bool(drive_link(args.results))
     for plan in suite["plans"]:
         for payload, files in table_messages(plan, args.results / plan["name"], is_kept):

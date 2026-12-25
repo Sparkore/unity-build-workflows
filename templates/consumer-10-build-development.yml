@@ -57,7 +57,7 @@ on:
         options: ['EditMode', 'PlayMode', 'All']
 
       content:
-        description: "CONTENT · Addressables = build them before the player; Embed Assets = build the current remote-content Assets and embed them in the player (RemoteContentConfig); + publish = then publish them as an Assets version (CONTENT_TARGETS)"
+        description: "CONTENT · Addressables = build them before the player; Embed Assets = build the current remote-content Assets and embed them in the player (RemoteContentConfig); + publish = then publish them, and the data when it changed, and serve both in this environment before QA plays"
         required: false
         default: 'None'
         type: choice
@@ -131,6 +131,8 @@ concurrency:
 jobs:
   build:
     name: Dev
+    needs: content-plan
+    if: ${{ !cancelled() && needs.content-plan.result != 'failure' }}
     uses: Cuvara/unity-build-workflows/.github/workflows/unity-pipeline.yml@v9
     secrets: inherit
     with:
@@ -141,12 +143,12 @@ jobs:
       environment: ${{ inputs.environment }}
       build-addressables: ${{ inputs.content == 'Addressables' }}
       embed-assets: ${{ startsWith(inputs.content, 'Embed Assets') }}
-      # Upload the embedded Assets for publishing only when they will be published.
-      # The default transfer is a GitHub artifact (Actions storage quota). To skip it, add
-      # content-transfer: direct, content-targets: vars.CONTENT_TARGETS and a content-release-id
-      # shared by every platform, pass CONTENT_STORAGE_CREDENTIALS, and call publish-content.yml
-      # with transfer: direct, release-id and staged-platforms (docs/REMOTE_CONTENT.md#transfer).
+      # The build jobs upload the content straight to the storages: no GitHub artifact, whose monthly quota a few builds use up.
       content-publish: ${{ inputs.content == 'Embed Assets + publish' }}
+      content-transfer: direct
+      content-targets: ${{ vars.CONTENT_TARGETS }}
+      content-release-id: ${{ needs.content-plan.outputs.assets-release-id }}
+      content-data-release-id: ${{ needs.content-plan.outputs.data-release-id }}
       # iOS on Firebase: register the testers' devices and regenerate the ad-hoc profile before
       # signing, so nobody adds UDIDs by hand (ASC key role Admin; docs/IOS_SIGNING.md).
       ios-sync-firebase-devices: true
@@ -159,11 +161,27 @@ jobs:
       build-engine: ${{ inputs.build-engine != 'auto' && inputs.build-engine || '' }}
       runner-labels: ${{ inputs.runner-labels }}
 
-  # The QA bot plays the finished Android build (13-qa.yml). It cannot change the build; red here means that a test failed.
+  # Remote content, only with "+ publish": plan -> build -> publish -> serve -> QA, so that the bot and the testers get the content of this
+  # commit (docs/REMOTE_CONTENT.md, "Build, publish, serve, test"). Needs vars CONTENT_TARGETS, CONTENT_PROJECT and
+  # HUB_CONTENT_REGISTER_URL, secrets CONTENT_STORAGE_CREDENTIALS and HUB_TOKEN; CONTENT_PLATFORMS when "All" is not Android,iOS. Without it this job and its followers are skipped.
+  content-plan:
+    name: Content
+    if: ${{ inputs.content == 'Embed Assets + publish' }}
+    uses: Cuvara/unity-build-workflows/.github/workflows/content-plan.yml@v9
+    with:
+      targets: ${{ vars.CONTENT_TARGETS }}
+      project: ${{ vars.CONTENT_PROJECT }}
+      platforms: ${{ inputs.platform == 'All' && (vars.CONTENT_PLATFORMS || 'Android,iOS') || inputs.platform }}
+      project-path: '.'
+      toolkit-repo: 'Cuvara/unity-build-workflows'
+      toolkit-ref: 'v9'   # same ref as `uses:` above
+
+  # The QA bot plays the finished Android build (13-qa.yml). It cannot change the build; red here means that a test failed. A build that
+  # publishes content is played once the hub serves it, and not at all when that failed: it would play the content of an older build.
   qa:
     name: QA
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && vars.QA_DEVICES != '' && contains(fromJSON('["All","Android"]'), inputs.platform) && inputs.qa != 'none' }}
+    needs: [build, serve-content]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.content != 'Embed Assets + publish' || needs.serve-content.result == 'success') && vars.QA_DEVICES != '' && contains(fromJSON('["All","Android"]'), inputs.platform) && inputs.qa != 'none' }}
     uses: ./.github/workflows/13-qa.yml
     secrets: inherit
     with:
@@ -171,13 +189,12 @@ jobs:
       build-number: ${{ github.run_number }}
       environment: ${{ inputs.environment }}
 
-  # Remote content: the Assets every player of this run embeds, published as one Assets version
-  # ({assetSchema}.{n}, one number for every platform) so the hub can serve them. Runs only when
-  # every build succeeded. Serving is chosen in the hub, never here.
-  publish-assets:
-    name: Publish Assets
-    needs: build
-    if: ${{ inputs.content == 'Embed Assets + publish' }}
+  # The Assets every player of this run embeds, published as one Assets version ({assetSchema}.{n}, one number for every platform), and the
+  # data when it changed. Runs only when every build succeeded.
+  publish-content:
+    name: Publish content
+    needs: [content-plan, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && inputs.content == 'Embed Assets + publish' }}
     uses: Cuvara/unity-build-workflows/.github/workflows/publish-content.yml@v9
     with:
       targets: ${{ vars.CONTENT_TARGETS }}
@@ -186,6 +203,25 @@ jobs:
       toolkit-repo: 'Cuvara/unity-build-workflows'
       # Same ref as `uses:` above: the workflow and the script it runs come from one release.
       toolkit-ref: 'v9'
+      transfer: direct
+      release-id: ${{ needs.content-plan.outputs.release-ids }}
+      staged-platforms: ${{ inputs.platform == 'All' && (vars.CONTENT_PLATFORMS || 'Android,iOS') || inputs.platform }}
     secrets:
       CONTENT_STORAGE_CREDENTIALS: ${{ secrets.CONTENT_STORAGE_CREDENTIALS }}
+      HUB_TOKEN: ${{ secrets.HUB_TOKEN }}
+
+  # The hub serves the new versions in the environment this app was built for. Never prod: that is chosen in the hub.
+  serve-content:
+    name: Serve content
+    needs: [content-plan, publish-content]
+    if: ${{ !cancelled() && needs.publish-content.result == 'success' && needs.publish-content.outputs.versions != '' }}
+    uses: Cuvara/unity-build-workflows/.github/workflows/serve-content.yml@v9
+    with:
+      env: ${{ inputs.environment == 'staging' && 'staging' || 'dev' }}
+      hub-url: ${{ vars.HUB_CONTENT_REGISTER_URL }}
+      versions: ${{ needs.publish-content.outputs.versions }}
+      more-versions: ${{ needs.content-plan.outputs.data-versions }}
+      toolkit-repo: 'Cuvara/unity-build-workflows'
+      toolkit-ref: 'v9'   # same ref as `uses:` above
+    secrets:
       HUB_TOKEN: ${{ secrets.HUB_TOKEN }}
