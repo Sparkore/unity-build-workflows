@@ -10,6 +10,8 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.9.0] — 2026-12-25
+
 ### Added
 
 - **Unity builds on a Windows runner use the performance cores.** In a power-saving mode, Windows kept a runner service's
