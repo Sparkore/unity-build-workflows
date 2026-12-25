@@ -108,14 +108,27 @@ export UNITY_MCP_DISABLE="${UNITY_MCP_DISABLE:-1}"
 # Returns Unity's exit code.
 run_unity() {
   local log="$1"; shift
-  local rc=0 tail_pid=""
+  local rc=0 tail_pid="" cores_pid=""
   if [ "${UNITY_LOG_STREAM:-1}" != "0" ] && command -v tail >/dev/null 2>&1; then
     # A log left by an earlier run would be replayed; -F waits for the new one.
     rm -f "${log}"
     tail -n +1 -F "${log}" 2>/dev/null &
     tail_pid=$!
   fi
+  # Windows in a power-saving mode keeps a runner service's programs on the slow
+  # cores of a hybrid CPU; use_fast_cores.py says why. UNITY_FAST_CORES=0 turns
+  # it off. It is only a speed-up, so it never fails the build.
+  if [ "${HOST_OS}" = windows ] && [ "${UNITY_FAST_CORES:-1}" != "0" ] && command -v python3 >/dev/null 2>&1; then
+    local editor_arg="${EDITOR}"
+    if command -v cygpath >/dev/null 2>&1; then editor_arg="$(cygpath -w "${EDITOR}")"; fi
+    python3 "$(dirname "${BASH_SOURCE[0]}")/use_fast_cores.py" --editor "${editor_arg}" &
+    cores_pid=$!
+  fi
   "${EDITOR}" "$@" || rc=$?
+  if [ -n "${cores_pid}" ]; then
+    kill "${cores_pid}" 2>/dev/null || true
+    wait "${cores_pid}" 2>/dev/null || true
+  fi
   if [ -n "${tail_pid}" ]; then
     sleep 2   # let tail print the last lines Unity wrote
     kill "${tail_pid}" 2>/dev/null || true
