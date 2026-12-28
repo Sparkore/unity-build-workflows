@@ -61,9 +61,10 @@ def stability(suite):
 
 
 def speed(plans):
-    """Frame rate over the tests that are long enough; the start of the game is loading and not play."""
+    """Frame rate over the tests that are long enough; the start of the game is loading and not play. A test with figures of its own
+    (metrics) overloads the device on purpose: it is in the table of the tiers."""
     tests = [(case["id"], case["performance"]) for plan in plans for case in plan["cases"]
-             if case["id"] != "start" and (case.get("performance") or {}).get("frames", 0) >= MIN_FRAMES and case["performance"].get("averageFps")]
+             if case["id"] != "start" and not case.get("metrics") and (case.get("performance") or {}).get("frames", 0) >= MIN_FRAMES and case["performance"].get("averageFps")]
     if not tests:
         return {}
     slowest = min(tests, key=lambda test: test[1]["averageFps"])
@@ -79,6 +80,35 @@ def resources(suite, build, folder):
             "unity": max(((case.get("performance") or {}).get("memoryEndMb") or 0 for plan in suite["plans"] for case in plan["cases"]), default=0),
             "load": max((case.get("seconds") or 0 for case in starts if not case.get("launch")), default=0),
             "reload": max((case.get("seconds") or 0 for case in starts if case.get("launch")), default=0), "size": build.get("sizeMb") or 0}
+
+
+def tier_table(suite, folder, say):
+    """The plans that every device played, side by side: a row for each figure, a column for each device. '' when there are none."""
+    plans = [plan for plan in suite["plans"] if plan.get("each") and plan["cases"]]
+    order = {"high": 0, "mid": 1, "low": 2}
+    devices = {}
+    for plan in plans:
+        devices.setdefault(plan["device"], []).append(plan)
+    columns = sorted(devices.items(), key=lambda one: order.get(one[1][0].get("tier"), 3))[:4]
+    if not columns:
+        return ""
+    names = suite.get("metrics") if isinstance(suite.get("metrics"), dict) else {}   # what people read, from the project's qa.json
+    found = [{name: value for plan in own for case in plan["cases"] for name, value in (case.get("metrics") or {}).items()} for _, own in columns]
+    rows = [(names.get(name, name), [f"{one[name]:.0f}" if name in one else "-" for one in found])
+            for name in dict.fromkeys([*(name for name in names if any(name in one for one in found)), *(name for one in found for name in one)])]
+    normal = [speed(own) for _, own in columns]   # the tests that do not overload the device
+    if any(normal):
+        rows[:0] = [(say["play_fps"], [f"{one['fps']:.0f}" if one else "-" for one in normal]), (say["play_hitches"], [str(one["hitches"]) if one else "-" for one in normal])]
+    samples = [[sample for plan in own for sample in samples_of(plan, folder)] for _, own in columns]
+    emulators = {device["name"] for device in suite["devices"] if is_emulator(device.get("serial"))}
+    starts = [[case.get("seconds") or 0 for plan in own for case in plan["cases"] if case["id"] == "start" and not case.get("launch")] for _, own in columns]
+    rows.append((say["load_s"], [f"{max(one):.0f}" if one else "-" for one in starts]))
+    rows.append((say["memory_mb"], [f"{max(sample.get('pssMb') or 0 for sample in one)}" if one else "-" for one in samples]))
+    rows.append((say["heat_c"], [f"{max(sample.get('temperature') or 0 for sample in one):.0f}" if one and name not in emulators else "-" for (name, _), one in zip(columns, samples)]))
+    heads = [(own[0].get("tier") or name.split(" · ")[0])[:6].upper() + ("*" if name in emulators else "") for name, own in columns]
+    wide = max(len(label) for label, _ in rows)
+    lines = [" " * wide + "".join(f"{head:>7}" for head in heads)] + [f"{label:<{wide}}" + "".join(f"{value:>7}" for value in values) for label, values in rows]
+    return "```\n" + "\n".join(lines) + "\n```" + (f"*{say['tier_note']}*" if any(name in emulators for name, _ in columns) else "")
 
 
 def fields(suite, build, folder, say):
@@ -108,6 +138,10 @@ def fields(suite, build, folder, say):
              f"{say['size']}: **{needs['size']:g} MB**{than('size')}" if needs["size"] else ""]
     if any(lines):
         found.append({"name": f"💾 {say['resources']}", "value": "\n".join(filter(None, lines)), "inline": True})
+
+    table = tier_table(suite, folder, say)
+    if table:
+        found.append({"name": f"📊 {say['tiers']}", "value": table[:1024], "inline": False})
 
     tests = []
     for plan in suite["plans"]:

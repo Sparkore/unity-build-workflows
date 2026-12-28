@@ -20,6 +20,7 @@ In Discord: **one report per build**, with everything to judge it by without ope
 | Stability | crashes, ANRs, hangs, errors that the game logged (and the known ones that are allowed), launches and time played |
 | Performance | average FPS, the test with the lowest, the slowest 5% of frames (p95), stutters over 0.1 s, the longest one |
 | Resources | the app's highest memory and Unity's part, time to the Home at the first and the next start, APK size |
+| Device tiers | only when the suite has a plan for every device: a column for each device, a row for each figure ([Device tiers](#device-tiers)) |
 | Tests, devices, build | passed per plan, figures per device (an emulator is named as one), version, commit, and which remote content was played (from the game's `[RemoteContent]` log line) |
 
 A figure has "(usually 54)" behind it when at least three earlier builds played the same tests in the same environment. The report has no limits of its own: only a failed test or a [suspicious](#suspicious) figure calls somebody.
@@ -32,6 +33,24 @@ Discord cannot fold a message (a webhook cannot answer a button either), so what
 **Several devices** are played at the same time and give one report. The plans of the suite wait in one queue; a device that is free takes the next. So each plan is played once, on one device, and two devices take about half the time; they do not repeat each other's tests. A device that is lost gives its plan back to the queue. When the queue is empty `qa.py` writes one `suite.json` with all plans, their device and their time, and the report is made from it. Put the longest plan first in `qa.json`.
 
 A red QA job means that a test failed. The build was delivered before and does not change.
+
+## Device tiers
+
+How does the build run on a strong, a middle and a weak phone? A plan with `"each": true` in `qa.json` is played by **every** device and not
+shared out, before the other plans. Emulators play it one after another, because they share the PC; phones at the same time.
+
+```json
+"suites": { "perf": [ { "name": "perf", "plan": "crowd_stress,crowd_limit", "each": true } ] },
+"tiers": { "high": { "options": "fps=60" }, "mid": { "options": "fps=50" }, "low": { "options": "fps=30" } },
+"metrics": { "max60": "Enemies at 60 FPS" }
+```
+
+- The variable `QA_DEVICE_TIERS` says which device belongs to which tier. The tier is part of the device's name in every report, and its
+  `options` go to every test on it.
+- A scenario writes its own figures with `ctx.Metric("max60", 140)` (Core); more has to be better. `metrics` has the names people read and
+  the order of the rows. Such a test is left out of the average frame rate, and is compared with earlier builds by its figures.
+- An emulator has the speed of the PC, whatever its settings. It is good to compare builds, and shows a lack of memory; only a real phone
+  says what a tier reaches. Emulators are marked with `*`.
 
 ## Set up
 
@@ -52,6 +71,7 @@ Set these at organization level (**Settings > Secrets and variables > Actions**)
 | `DISCORD_BOT_TOKEN` | secret, optional | only when the build channel is not a forum, see below |
 | `DISCORD_QA_CHANNEL` | variable, optional | ID of the channel for the QA threads, needs the bot. Empty = the build channel |
 | `QA_DEVICES` | variable | adb serials, separated by commas. Empty = no QA |
+| `QA_DEVICE_TIERS` | variable, optional | which device is which: `R5CR406P9GK=high,127.0.0.1:16448=low`, see [Device tiers](#device-tiers) |
 | `QA_DRIVE_FOLDER` | variable, optional | link or ID of the Google Drive folder where every run is kept, see [below](#results-in-google-drive) |
 | `QA_RUNNER` | variable, optional | labels of the PC when they are not `["self-hosted","Windows"]` |
 

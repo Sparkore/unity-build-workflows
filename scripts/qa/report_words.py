@@ -14,7 +14,7 @@ WORDS = {
         "performance": "Performance", "average": "on average", "lowest": "Lowest", "p95": "Slow frames (p95)", "hitches": "Stutters over 0.1 s", "worst": "Longest stutter",
         "resources": "Resources", "memory": "Memory, highest", "unity": "of it Unity", "load": "First start to Home", "reload": "Next start to Home", "size": "APK",
         "tests": "Tests", "devices": "Devices", "emulator": "Emulator", "emulator_note": "Measured on emulators: good to compare builds, not what a phone reaches.", "build": "Build",
-        "crash_cause": "Crash",
+        "crash_cause": "Crash", "tiers": "Device tiers", "tier_note": "(*) emulator: compare builds with it, not phones", "play_fps": "FPS, normal play", "play_hitches": "Stutters over 0.1 s", "load_s": "Start to Home, s", "memory_mb": "Memory, MB", "heat_c": "Battery, °C",
     },
     "vi": {
         "passed": "{passed}/{total} bài đạt", "failures": "{count} lỗi cần xem", "suspicious": "có số liệu lạ", "before": "Trước đó", "step": "Đang làm", "after": "sau {time}", "raw": "Nguyên văn",
@@ -24,7 +24,7 @@ WORDS = {
         "performance": "Hiệu năng", "average": "trung bình", "lowest": "Thấp nhất", "p95": "Khung hình chậm (p95)", "hitches": "Số lần khựng >0,1 s", "worst": "Khựng lâu nhất",
         "resources": "Tài nguyên", "memory": "RAM cao nhất", "unity": "RAM Unity", "load": "Vào Home lần đầu", "reload": "Vào Home lần sau", "size": "APK",
         "tests": "Bài test", "devices": "Máy test", "emulator": "Giả lập", "emulator_note": "Đo trên giả lập: để so giữa các bản, không phải FPS trên điện thoại thật.", "build": "Bản build",
-        "crash_cause": "Crash",
+        "crash_cause": "Crash", "tiers": "Phân khúc máy", "tier_note": "(*) giả lập: để so giữa các bản, không thay được máy thật", "play_fps": "FPS, chơi thường", "play_hitches": "Khựng >0,1 s, chơi thường", "load_s": "Vào Home, giây", "memory_mb": "RAM, MB", "heat_c": "Pin, °C",
     },
 }
 

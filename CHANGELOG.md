@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.10.0] — 2026-12-28
+
+### Added
+
+- **Device tiers in the QA report.** Plans with `"each": true` in `qa.json` are played by every device; the report puts their figures side
+  by side, a column for each of high, mid and low. New variable `QA_DEVICE_TIERS`. A figure that got worse in two builds in a row is
+  reported as suspicious (`metric`). Needs a Core with `QaContext.Metric`; without such plans nothing changes. docs/QA.md, "Device tiers".
+
 ## [9.9.0] — 2026-12-25
 
 ### Added

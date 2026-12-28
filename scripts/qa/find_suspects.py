@@ -27,6 +27,7 @@ METRICS = {
     "fps": {"title": "FPS", "unit": "fps", "percent": 15, "least": 5, "builds": 2, "lower": True},
     "hitches": {"title": "Frames over 100 ms", "unit": "", "percent": 50, "least": 5, "builds": 2},
     "memory": {"title": "Memory", "unit": "MB", "percent": 10, "least": 30},
+    "metric": {"title": "Measured by the test", "unit": "", "percent": 20, "least": 5, "builds": 2, "lower": True},
     "load": {"title": "Start of the game", "unit": "s", "percent": 30, "least": 4, "builds": 2},
     "heat": {"title": "Battery temperature", "unit": "°C", "percent": 15, "least": 4, "max": 43},
 }
@@ -52,7 +53,9 @@ def measure(suite, build, results):
                     worst(f"load|{where}", case.get("seconds"))
                 continue
             worst(f"memory|{where}", performance.get("memoryEndMb"))
-            if performance.get("frames", 0) >= MIN_FRAMES:
+            for name, value in (case.get("metrics") or {}).items():
+                worst(f"metric|{case['id']} {name}|{plan['device']}", value, min)   # more is better (Core, QaContext.Metric)
+            if performance.get("frames", 0) >= MIN_FRAMES and not case.get("metrics"):
                 worst(f"fps|{where}", performance.get("averageFps"), min)
                 worst(f"hitches|{where}", performance.get("hitches"))
         try:
