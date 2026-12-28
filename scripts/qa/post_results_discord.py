@@ -364,9 +364,10 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, 
         parts.append(cut("**🟡 Passed, but odd**\n" + "\n".join(f"• {cut(text, 160)}" + (f" ×{len(ids)}" if len(ids) > 1 else "") + f" ({', '.join(f'`{one}`' for one in dict.fromkeys(ids))})" for text, ids in warnings.items()), 700))
     if passed_names:
         parts.append(cut("**✅ Passed**\n" + " · ".join(passed_names), 800))
+    stats = stats_fields(suite, build or {}, folder, words("en"))
     embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{len(cases)}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
              "description": "\n\n".join(filter(None, parts)),
-             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *stats_fields(suite, build or {}, folder, words("en"))[:3], *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
+             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *stats[:3], *(field for field in stats if field["value"].startswith("```")), *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
     if folder and drive_link(folder):
         embed["fields"].insert(1, {"name": "Kept in", "value": f"[Google Drive]({drive_link(folder)})", "inline": True})
     if run_url:
@@ -485,7 +486,7 @@ def step_summary(message):
         if lines and lines[-1].startswith(">") and not line.startswith(">"):
             lines.append("")   # or the line would go on with the quote
         lines.append(line if line.startswith((">", "•")) or not line else line + "  ")
-    fields = [f"**{field['name']}:** {' / '.join(field['value'].splitlines())}  " for field in embed["fields"]]
+    fields = [f"\n**{field['name']}:**\n\n{field['value'].replace('```*', '```' + chr(10) * 2 + '*')}\n" if field["value"].startswith("```") else f"**{field['name']}:** {' / '.join(field['value'].splitlines())}  " for field in embed["fields"]]
     return "\n".join([f"### {embed['title']}", "", *lines, "", *fields]) + "\n"
 
 

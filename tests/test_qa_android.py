@@ -480,6 +480,35 @@ class TestStats:
         assert "highest: **1100 MB**" in found["Resources"] and "Home: **15 s**" in found["Resources"] and "Home: **12 s**" in found["Resources"] and "**154 MB** (usually 150)" in found["Resources"]
         assert "Emulator Phone" in found["Devices"] and "not what a phone reaches" in found["Devices"] and "°C" not in found["Devices"]
 
+    def tiers(self, tmp_path):
+        """A plan played by a phone and an emulator, and a normal one."""
+        def plan(name, device, tier, most, pss, heat):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "device.json").write_text(json.dumps([{"pssMb": pss, "temperature": heat}]))
+            cases = [{"id": "start", "result": "Pass", "seconds": 9}, {"id": "play", "result": "Pass", "seconds": 60, "performance": {**self.FAST, "averageFps": 58}}, {"id": "limit", "result": "Pass", "seconds": 60, "metrics": {"max60": most, "other": 5}, "performance": {**self.SLOW, "averageFps": 12}}]
+            return {"name": name, "device": device, "tier": tier, "each": True, "passed": True, "problems": [], "cases": cases}
+        given = suite(("a", "Pass", {"seconds": 40, "performance": self.FAST}))
+        given["plans"] += [plan("perf-low", "LOW · Emu", "low", 40, 900, 36), plan("perf-high", "HIGH · Phone", "high", 200, 1300, 31)]
+        given["devices"] = [{"serial": "127.0.0.1:1", "name": "LOW · Emu", "tier": "low"}, {"serial": "R5", "name": "HIGH · Phone", "tier": "high"}]
+        return {**given, "metrics": {"max60": "Enemies at 60 FPS", "never": "Not measured"}}
+
+    def test_tiers_are_side_by_side(self, tmp_path):
+        found = self.fields(self.tiers(tmp_path), tmp_path)
+        rows = [line.split() for line in found["Device tiers"].splitlines()]
+        assert rows[1] == ["HIGH", "LOW*"] and rows[2] == ["FPS,", "normal", "play", "58", "58"] and rows[3][-2:] == ["1", "1"]
+        assert rows[4] == ["Enemies", "at", "60", "FPS", "200", "40"] and rows[5] == ["other", "5", "5"]
+        assert ["Battery,", "°C", "31", "-"] in rows and ["Memory,", "MB", "1300", "900"] in rows and "Not measured" not in found["Device tiers"]
+        assert "**59 FPS** on average" in found["Performance"]   # a test that overloads the device does not count
+        assert "Device tiers" not in self.fields(suite(("a", "Pass", {"performance": self.FAST})))
+
+    def test_the_table_stays_a_table_on_the_page_of_the_run(self, tmp_path):
+        text = results.step_summary(results.summary_message(self.tiers(tmp_path), "", folder=tmp_path))
+        assert "\n\n```\n" in text and "\nEnemies at 60 FPS" in text and "\n```\n\n*" in text
+
+    def test_figures_of_a_test_are_compared_and_not_its_frame_rate(self, tmp_path):
+        values = find_suspects.measure(self.tiers(tmp_path), {}, tmp_path)
+        assert values["metric|limit max60|HIGH · Phone"] == 200 and "fps|limit|HIGH · Phone" not in values
+
     def test_a_crash_an_anr_and_a_hang_are_counted(self, tmp_path):
         (tmp_path / "plan").mkdir()
         (tmp_path / "plan/crash-0.txt").write_text("F libc : Fatal signal 11 (SIGSEGV), code 1")

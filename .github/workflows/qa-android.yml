@@ -22,6 +22,11 @@ on:
         required: false
         default: 'smoke'
         type: string
+      options:
+        description: Request values for every test of the run, "key=value;key=value". They win over qa.json. Such a run is compared only with runs of the same options.
+        required: false
+        default: ''
+        type: string
       build-number:
         description: Build number (versionCode) in Firebase App Distribution. Empty = the newest build.
         required: false
@@ -159,8 +164,10 @@ jobs:
         env:
           DEVICES: ${{ inputs.devices }}
           SUITE: ${{ inputs.suite }}
+          OPTIONS: ${{ inputs.options }}
           PROJECT: ${{ inputs.project-path }}
           UNITY_ROOT: ${{ vars.UNITY_EDITOR_ROOT_WINDOWS }}
+          QA_DEVICE_TIERS: ${{ vars.QA_DEVICE_TIERS }}   # serial=high,serial=low; read by qa.py
         run: |
           # adb: the ADB variable of the PC, PATH, or the one that comes with Unity.
           if [ -z "${ADB:-}" ] && ! command -v adb >/dev/null && [ -n "$UNITY_ROOT" ]; then
@@ -168,7 +175,7 @@ jobs:
             [ -z "$found" ] || export ADB="$(cygpath -m "$found")"
           fi
           python3 .qa/core/DebugModule/QA/Tools~/qa.py suite --config ".qa/game/$PROJECT/qa.json" --suite "$SUITE" --devices "$DEVICES" \
-            --apk .qa/build.apk --run "$RUN" --seed "$GITHUB_RUN_NUMBER"
+            --apk .qa/build.apk --run "$RUN" --seed "$GITHUB_RUN_NUMBER" ${OPTIONS:+--options "$OPTIONS"}
 
       # What got worse without breaking a test. The history stays on this PC, next to the checkouts.
       - name: Compare with earlier builds
@@ -178,10 +185,12 @@ jobs:
           PROJECT: ${{ inputs.project-path }}
           ENVIRONMENT: ${{ inputs.environment }}
           SUITE: ${{ inputs.suite }}
+          OPTIONS: ${{ inputs.options }}
         run: |
+          kind="$SUITE${OPTIONS:+-$(printf '%s' "$OPTIONS" | tr -c 'A-Za-z0-9' '_')}"
           work="$(dirname "$(cygpath -u "$RUNNER_WORKSPACE" 2>/dev/null || printf '%s' "$RUNNER_WORKSPACE")")"
           python3 .qa/toolkit/scripts/qa/find_suspects.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json \
-            --config ".qa/game/$PROJECT/qa.json" --history "$work/_qa-history/$GITHUB_REPOSITORY/$ENVIRONMENT-$SUITE.json"
+            --config ".qa/game/$PROJECT/qa.json" --history "$work/_qa-history/$GITHUB_REPOSITORY/$ENVIRONMENT-$kind.json"
 
       # Off while the QA_DRIVE_FOLDER variable is empty. A failed upload is a warning. docs/QA.md, "Results in Google Drive".
       - name: Keep the results in Google Drive
