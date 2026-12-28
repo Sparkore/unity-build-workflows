@@ -30,6 +30,9 @@ A figure has "(usually 54)" behind it when at least three earlier builds played 
 
 Discord cannot fold a message (a webhook cannot answer a button either), so what is only sometimes needed is a link to [Google Drive](#results-in-google-drive): the pictures of every step, the logs, the full report with FPS, memory and what each device played. Without Drive the log is attached to the failure. The full report is also on the run's page. Nothing is stored in GitHub artifacts or caches.
 
+**Options:** the input `options` (`"data=sheet;speed=2"`) goes to every test of a run, over what `qa.json` says. Which keys exist is up to
+the game. The figures of such a run are kept apart from those of normal runs.
+
 **Several devices** are played at the same time and give one report. The plans of the suite wait in one queue; a device that is free takes the next. So each plan is played once, on one device, and two devices take about half the time; they do not repeat each other's tests. A device that is lost gives its plan back to the queue. When the queue is empty `qa.py` writes one `suite.json` with all plans, their device and their time, and the report is made from it. Put the longest plan first in `qa.json`.
 
 A red QA job means that a test failed. The build was delivered before and does not change.
