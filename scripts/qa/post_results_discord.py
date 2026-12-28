@@ -33,7 +33,7 @@ from report_words import explain, reasons, words  # noqa: E402
 
 API = "https://discord.com/api/v10"
 GREEN, RED, YELLOW, GREY = 0x2A9D5B, 0xDD3333, 0xF2A900, 0x808890
-FILES_PER_MESSAGE, MAX_FILE, MOST_FAILURES = 10, 9 << 20, 8
+FILES_PER_MESSAGE, MAX_FILE, MOST_FAILURES, MOST_ODD = 10, 9 << 20, 8, 6
 ICONS = {"Pass": "✅", "NotRun": "⏭️"}
 FORUMS = (15, 16)
 
@@ -292,6 +292,9 @@ def drive_link(folder, case=None):
 CONTENT = re.compile(r"\[RemoteContent\] \w+: env '(\w*)'.*?assets (\S*) \((\w*), loaded (\w+)\), data (\S*) \(blueprints [^,]*, (\w*), loaded (\w+)\)")
 
 
+LIVE_SHEET = "Loading all blueprints from GoogleDrive source"   # Core's BlueprintReaderManager
+
+
 def content_of(suite, folder, say):
     """Which assets and data the game played with, as it logged at its start: a staging build takes what the hub serves, not what it was built with."""
     found = []
@@ -300,9 +303,11 @@ def content_of(suite, folder, say):
             text = (folder / plan["name"] / "logcat.txt").read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        # A development build reads the live sheet over whatever data it has.
+        live = "Google Sheet" if LIVE_SHEET in text else ""
         for _, assets, _, _, data, _, _ in CONTENT.findall(text):
             assets, data = (say["built_in"] if version in ("", "embedded") else version for version in (assets, data))
-            found.append(f"{say['assets']} {assets}, {say['data']} {data}")
+            found.append(f"{say['assets']} {assets}, {say['data']} {live or data}")
     return " / ".join(dict.fromkeys(found))
 
 
@@ -367,7 +372,7 @@ def summary_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, 
     stats = stats_fields(suite, build or {}, folder, words("en"))
     embed = {"title": f"{'❌ FAIL' if not suite['passed'] else '⚠️ SUSPICIOUS' if suspects else '✅ PASS'} · QA {suite['suite']} · {passed}/{len(cases)}", "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
              "description": "\n\n".join(filter(None, parts)),
-             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *stats[:3], *(field for field in stats if field["value"].startswith("```")), *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
+             "fields": [{"name": "Time", "value": duration(suite["seconds"]), "inline": True}, *(field for field in stats if field["inline"] or field["value"].startswith("```")), *(device_fields(suite, folder) or [{"name": "Devices", "value": "none", "inline": True}])]}
     if folder and drive_link(folder):
         embed["fields"].insert(1, {"name": "Kept in", "value": f"[Google Drive]({drive_link(folder)})", "inline": True})
     if run_url:
@@ -391,6 +396,18 @@ def source_of(case):
     """The project's own line that threw, or ''."""
     found = (re.search(r"Assets/[^\s:()]+\.cs:\d+", error.get("stack") or "") for error in case.get("errors") or [])
     return next((match[0] for match in found if match), "")
+
+
+def odd_lines(suite, language):
+    """What a passed test warns of, a line for each test: which one, or which tier when every device plays it, and what it saw."""
+    lines = []
+    for plan in sorted(suite["plans"], key=lambda one: ("high", "mid", "low").index(one["tier"]) if one.get("tier") in ("high", "mid", "low") else 3):
+        for case in plan["cases"]:
+            if case["result"] == "Pass" and case.get("warnings"):
+                saw = list(dict.fromkeys(cut(explain(warning, language), 160) for warning in case["warnings"]))
+                who = f"**{(plan.get('tier') or plan['device']).upper()}**: " if plan.get("each") else ""
+                lines.append(f"• {who}{cut(' · '.join(saw[:3]), 300)}" + (f" (+{len(saw) - 3})" if len(saw) > 3 else "") + f" (`{case['id']}`)")
+    return list(dict.fromkeys(lines))
 
 
 def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, build=None, kind="", commit=""):
@@ -419,9 +436,9 @@ def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, bu
             not_run.setdefault(explain(case.get("message"), voice.language), []).append(f"`{case['id']}`")
     lines += [f"⏭️ **{say['not_run']}:** {cut(', '.join(ids), 300)}\n{cut(why, 240)}" for why, ids in not_run.items()]
     lines += [f"🔎 **{one['text']}**" + (f" (`{one['test']}`)" if one["test"] else "") + team(one["metric"]) for one in suspects]
-    odd = list(dict.fromkeys(f"`{case['id']}`" for case in cases if case["result"] == "Pass" and case.get("warnings")))
+    odd = odd_lines(suite, voice.language)
     if odd:
-        lines.append(f"🟡 {say['odd']}: {cut(', '.join(odd), 300)}")
+        lines.append(f"🟡 **{say['odd']}**\n" + "\n".join(odd[:MOST_ODD]) + (f"\n… +{len(odd) - MOST_ODD}" if len(odd) > MOST_ODD else ""))
     drive = drive_link(folder) if folder else ""
     links = [f"[📁 {say['all']}]({drive})" if drive else "", f"[{say['ci']}]({run_url})" if run_url else ""]
 
@@ -430,7 +447,7 @@ def brief_message(suite, run_url, voice=None, logins=(), seed=0, folder=None, bu
     title = f"{'❌' if not suite['passed'] else '⚠️' if suspects else '✅'} QA {suite['suite']} · {passed}" + (f" · {broken}" if not suite["passed"] else f" · {say['suspicious']}" if suspects else "")
     embed = {"title": cut(title, 250), "color": RED if not suite["passed"] else YELLOW if suspects else GREEN,
              "footer": {"text": f"QA {duration(suite['seconds'])}"}}
-    embed["fields"] = stats_fields(suite, build or {}, folder, say)
+    embed["fields"] = stats_fields(suite, build or {}, folder, say, brief=True)
     name = " ".join(filter(None, [kind, (build or {}).get("version"), f"({build['build']})" if (build or {}).get("build") else ""]))
     content = content_of(suite, folder, say)
     facts = "\n".join(filter(None, [f"**{name}**" if name else "", cut(commit, 300), f"{say['content']}: {content}" if content else ""]))
@@ -486,7 +503,7 @@ def step_summary(message):
         if lines and lines[-1].startswith(">") and not line.startswith(">"):
             lines.append("")   # or the line would go on with the quote
         lines.append(line if line.startswith((">", "•")) or not line else line + "  ")
-    fields = [f"\n**{field['name']}:**\n\n{field['value'].replace('```*', '```' + chr(10) * 2 + '*')}\n" if field["value"].startswith("```") else f"**{field['name']}:** {' / '.join(field['value'].splitlines())}  " for field in embed["fields"]]
+    fields = [f"\n**{field['name']}:**\n\n{(chr(10) + '```' + chr(10) * 2).join(field['value'].rsplit(chr(10) + '```', 1))}\n" if field["value"].startswith("```") else f"**{field['name']}:** {' / '.join(field['value'].splitlines())}  " for field in embed["fields"]]
     return "\n".join([f"### {embed['title']}", "", *lines, "", *fields]) + "\n"
 
 

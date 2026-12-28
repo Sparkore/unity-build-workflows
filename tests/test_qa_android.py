@@ -366,7 +366,7 @@ class TestMessages:
         embeds = [payload["embeds"][0] for _, _, payload in TestReport().run(monkeypatch, tmp_path, given) if payload and "embeds" in payload]
         assert [embed["title"] for embed in embeds] == ["❌ QA smoke · 1/3 bài đạt · 1 lỗi cần xem", "1. bad"]
         text = embeds[0]["description"]
-        assert "Chờ 30 giây vẫn không thấy: the shop." in text and "**Chưa chạy được:** `later`" in text and "điểm lạ: `ok`" in text
+        assert "Chờ 30 giây vẫn không thấy: the shop." in text and "**Chưa chạy được:** `later`" in text and "cần để ý**\n• tap lost (`ok`)" in text
 
     def test_many_failures_fit_and_are_counted(self, monkeypatch, tmp_path):
         many = [(f"test-{i}", "Fail", {"title": "t" * 400, "message": "m" * 5000, "step": "s" * 400, "errors": [{"type": "E", "message": "e" * 900, "count": 2, "stack": ""}] * 5}) for i in range(40)]
@@ -374,6 +374,19 @@ class TestMessages:
         assert len(embeds) == 1 + results.MOST_FAILURES and f"và {40 - results.MOST_FAILURES} lỗi nữa" in embeds[0]["description"]
         for embed in embeds:
             assert len(embed["title"]) <= 256 and len(embed["description"]) <= 4096 and len(json.dumps(embed, ensure_ascii=False)) <= 6000
+
+    def test_warnings_say_what_was_seen_and_on_which_tier(self):
+        def plan(tier, fps):
+            return {"name": f"perf-{tier}", "device": tier, "tier": tier, "each": True, "passed": True, "problems": [], "cases": [{"id": "crowd", "result": "Pass", "warnings": [f"FPS under the 60 wanted with 40/80 enemies: {fps}"]}]}
+        given = suite(("many", "Pass", {"warnings": ["a", "b", "c", "d", "d"]}))
+        given["plans"] = [plan("low", "20/9"), plan("high", "56/41"), *given["plans"]]
+        assert results.odd_lines(given, "vi") == ["• **HIGH**: 56/41 FPS khi có 40/80 quái, mục tiêu 60 (`crowd`)", "• **LOW**: 20/9 FPS khi có 40/80 quái, mục tiêu 60 (`crowd`)", "• a · b · c (+1) (`many`)"]
+
+    def test_data_of_the_live_sheet_are_named(self, tmp_path):
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/logcat.txt").write_text("I Unity: [RemoteContent] Online: env 'dev', app 1, asset schema 0, assets embedded (embedded, loaded True), data embedded (blueprints 0.0.2, embedded, loaded True), plan [x]\n"
+                                                  "I Unity: [BlueprintReader] Loading all blueprints from GoogleDrive source\n")
+        assert results.content_of(suite(("a", "Pass", {})), tmp_path, report_words.words("en")) == "assets the copy in the app, data Google Sheet"
 
     def test_summary_says_what_content_was_played(self, tmp_path):
         (tmp_path / "plan").mkdir()
@@ -490,20 +503,37 @@ class TestStats:
         given = suite(("a", "Pass", {"seconds": 40, "performance": self.FAST}))
         given["plans"] += [plan("perf-low", "LOW · Emu", "low", 40, 900, 36), plan("perf-high", "HIGH · Phone", "high", 200, 1300, 31)]
         given["devices"] = [{"serial": "127.0.0.1:1", "name": "LOW · Emu", "tier": "low"}, {"serial": "R5", "name": "HIGH · Phone", "tier": "high"}]
-        return {**given, "metrics": {"max60": "Enemies at 60 FPS", "never": "Not measured"}}
+        return {**given, "metrics": {"max60": "Most enemies: 60 FPS", "never": "Not measured"}}
 
     def test_tiers_are_side_by_side(self, tmp_path):
         found = self.fields(self.tiers(tmp_path), tmp_path)
         rows = [line.split() for line in found["Device tiers"].splitlines()]
-        assert rows[1] == ["HIGH", "LOW*"] and rows[2] == ["FPS,", "normal", "play", "58", "58"] and rows[3][-2:] == ["1", "1"]
-        assert rows[4] == ["Enemies", "at", "60", "FPS", "200", "40"] and rows[5] == ["other", "5", "5"]
+        assert rows[1:4] == [["HIGH", "LOW"], ["Normal", "play"], ["FPS", "58", "58"]] and rows[4][-2:] == ["1", "1"]
+        assert rows[5:8] == [["Most", "enemies"], ["60", "FPS", "200", "40"], ["other", "5", "5"]]
+        assert found["Device tiers"].endswith("```LOW: emulator, to compare builds and not phones.")
         assert ["Battery,", "°C", "31", "-"] in rows and ["Memory,", "MB", "1300", "900"] in rows and "Not measured" not in found["Device tiers"]
         assert "**59 FPS** on average" in found["Performance"]   # a test that overloads the device does not count
         assert "Device tiers" not in self.fields(suite(("a", "Pass", {"performance": self.FAST})))
 
+    def test_the_table_fits_on_a_phone(self, tmp_path):
+        given = self.tiers(tmp_path)
+        given["plans"].append({**given["plans"][-1], "name": "perf-mid", "device": "MID", "tier": "mid"})
+        given["metrics"]["other"] = "Group: a name that is much too long for its column"
+        lines = report_stats.tier_table(given, tmp_path, report_words.words("vi")).split("```")[1].strip("\n").splitlines()
+        assert max(len(line) for line in lines if "much too long" not in line) <= 34
+        assert lines[lines.index(" a name that is much too long for its column") + 1].split() == ["5", "5", "5"]
+
+    def test_discord_says_what_is_fine_in_few_words(self, tmp_path):
+        given = self.tiers(tmp_path)
+        fields = {field["name"].split(" ", 1)[1]: field["value"] for field in results.brief_message(given, "", folder=tmp_path)["embeds"][0]["fields"]}
+        assert "Performance" not in fields and "900 MB" not in fields.get("Resources", "") and "58" in fields["Device tiers"]
+        assert fields["Stability"].startswith("🟢 No crash, ANR, hang or error\n") and fields["Tests"].count("\n") == 0 and "perf-high 3/3" in fields["Tests"]
+        given["plans"][0]["passed"] = False
+        assert results.brief_message(given, "", folder=tmp_path)["embeds"][0]["fields"][-2]["value"].startswith("❌ plan 1/1")
+
     def test_the_table_stays_a_table_on_the_page_of_the_run(self, tmp_path):
         text = results.step_summary(results.summary_message(self.tiers(tmp_path), "", folder=tmp_path))
-        assert "\n\n```\n" in text and "\nEnemies at 60 FPS" in text and "\n```\n\n*" in text
+        assert "\n\n```\n" in text and "\nMost enemies\n 60 FPS" in text and "\n```\n\nLOW" in text and text.count("Most enemies") == 1
 
     def test_figures_of_a_test_are_compared_and_not_its_frame_rate(self, tmp_path):
         values = find_suspects.measure(self.tiers(tmp_path), {}, tmp_path)

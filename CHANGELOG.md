@@ -10,6 +10,19 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.11.0] — 2026-12-28
+
+### Changed
+
+- **The QA report on Discord fits on a phone.** The table of the device tiers is 34 characters wide instead of 46, with headings
+  (`"Group: figure"` in `metrics` of `qa.json`); before, a phone broke every row. What is fine takes one line, and figures that the table
+  has are not repeated. The page of the run on GitHub keeps all of them.
+- A test that passed with a warning says what it saw, and on which tier, instead of only its name.
+
+### Fixed
+
+- "Played with" names the Google Sheet when a development build read its data from there; it said the copy in the app.
+
 ## [9.10.0] — 2026-12-28
 
 ### Added

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 MIN_FRAMES = 300   # as in find_suspects.py: a test of a few seconds says nothing about the frame rate
+LABEL = 18   # characters of a table's first column: with three devices a row then fits on a phone (about 36)
 CAUSES = (r"Fatal signal \d+ \(\w+\)", r"signal \d+ \(\w+\)", r"^.*?\b((?:java|android|kotlin)\.[\w.]+(?:Exception|Error)\b.*)$")
 
 
@@ -83,7 +84,8 @@ def resources(suite, build, folder):
 
 
 def tier_table(suite, folder, say):
-    """The plans that every device played, side by side: a row for each figure, a column for each device. '' when there are none."""
+    """The plans that every device played, side by side: a row for each figure, a column for each device. '' when there are none.
+    Narrow enough for a phone, where Discord breaks a longer line and the columns with it. A name "Group: figure" goes under its group."""
     plans = [plan for plan in suite["plans"] if plan.get("each") and plan["cases"]]
     order = {"high": 0, "mid": 1, "low": 2}
     devices = {}
@@ -98,24 +100,38 @@ def tier_table(suite, folder, say):
             for name in dict.fromkeys([*(name for name in names if any(name in one for one in found)), *(name for one in found for name in one)])]
     normal = [speed(own) for _, own in columns]   # the tests that do not overload the device
     if any(normal):
-        rows[:0] = [(say["play_fps"], [f"{one['fps']:.0f}" if one else "-" for one in normal]), (say["play_hitches"], [str(one["hitches"]) if one else "-" for one in normal])]
+        rows[:0] = [(f"{say['play']}: FPS", [f"{one['fps']:.0f}" if one else "-" for one in normal]), (f"{say['play']}: {say['play_hitches']}", [str(one["hitches"]) if one else "-" for one in normal])]
     samples = [[sample for plan in own for sample in samples_of(plan, folder)] for _, own in columns]
     emulators = {device["name"] for device in suite["devices"] if is_emulator(device.get("serial"))}
     starts = [[case.get("seconds") or 0 for plan in own for case in plan["cases"] if case["id"] == "start" and not case.get("launch")] for _, own in columns]
-    rows.append((say["load_s"], [f"{max(one):.0f}" if one else "-" for one in starts]))
-    rows.append((say["memory_mb"], [f"{max(sample.get('pssMb') or 0 for sample in one)}" if one else "-" for one in samples]))
-    rows.append((say["heat_c"], [f"{max(sample.get('temperature') or 0 for sample in one):.0f}" if one and name not in emulators else "-" for (name, _), one in zip(columns, samples)]))
-    heads = [(own[0].get("tier") or name.split(" · ")[0])[:6].upper() + ("*" if name in emulators else "") for name, own in columns]
-    wide = max(len(label) for label, _ in rows)
-    lines = [" " * wide + "".join(f"{head:>7}" for head in heads)] + [f"{label:<{wide}}" + "".join(f"{value:>7}" for value in values) for label, values in rows]
-    return "```\n" + "\n".join(lines) + "\n```" + (f"*{say['tier_note']}*" if any(name in emulators for name, _ in columns) else "")
+    rows.append((f"{say['device']}: {say['load_s']}", [f"{max(one):.0f}" if one else "-" for one in starts]))
+    rows.append((f"{say['device']}: {say['memory_mb']}", [f"{max(sample.get('pssMb') or 0 for sample in one)}" if one else "-" for one in samples]))
+    rows.append((f"{say['device']}: {say['heat_c']}", [f"{max(sample.get('temperature') or 0 for sample in one):.0f}" if one and name not in emulators else "-" for (name, _), one in zip(columns, samples)]))
+    heads = [(own[0].get("tier") or name.split(" · ")[0])[:6].upper() for name, own in columns]
+    column = max(5, 1 + max(len(text) for text in [*heads, *(value for _, values in rows for value in values)]))
+    lines, group = [" " * LABEL + "".join(f"{head:>{column}}" for head in heads)], ""
+    for name, values in rows:
+        above, _, label = name.rpartition(": ")
+        if above != group:
+            lines += [above] if above else []
+            group = above
+        label = f" {label}" if above else label
+        if len(label) > LABEL:   # a long name has a line of its own
+            lines.append(label)
+            label = ""
+        lines.append(f"{label:<{LABEL}}" + "".join(f"{value:>{column}}" for value in values))
+    stand_ins = [head for head, (name, _) in zip(heads, columns) if name in emulators]
+    return "```\n" + "\n".join(lines) + "\n```" + (say["tier_note"].format(names=", ".join(stand_ins)) if stand_ins else "")
 
 
-def fields(suite, build, folder, say):
-    """The embed fields: three short columns, then the tests and the devices."""
+def fields(suite, build, folder, say, brief=False):
+    """The embed fields: three short columns, then the tests and the devices. brief: for Discord, which is read on phones. What is fine takes
+    one line, and nothing is said twice: with a table of the tiers an average over all devices says little."""
     if not any(plan["cases"] for plan in suite["plans"]):
         return []
     usual = read(folder / "usual.json", {}) if folder else {}
+    table = tier_table(suite, folder, say)
+    in_table = brief and bool(table)
 
     def than(metric, text="{:.0f}"):
         return f" ({say['usual']} {text.format(usual[metric])})" if usual.get(metric) else ""
@@ -124,29 +140,35 @@ def fields(suite, build, folder, say):
     lines = [f"{'🔴' if safe[name] else '🟢'} {say[name]}: **{safe[name]}**" for name in ("crashes", "anrs", "hangs")]
     lines += [f"{'🟠' if safe['errors'] else '🟢'} {say['game_errors']}: **{safe['errors']}**" + (f" (+{safe['known']} {say['known']})" if safe["known"] else ""),
               say["played"].format(launches=safe["launches"], time=duration(safe["seconds"]))]
+    if brief and not any(safe[name] for name in ("crashes", "anrs", "hangs", "errors")):
+        lines = [f"🟢 {say['stable']}" + (f" (+{safe['known']} {say['known']})" if safe["known"] else ""), lines[-1]]
     found = [{"name": f"🛡️ {say['stability']}", "value": "\n".join(lines), "inline": True}]
 
     fast = speed(suite["plans"])
-    if fast:
+    if fast and not in_table:
         lines = [f"**{fast['fps']:.0f} FPS** {say['average']}{than('fps')}", f"{say['lowest']}: **{fast['lowest']:.0f} FPS** `{fast['lowest_test']}`",
                  f"{say['p95']}: **{fast['p95']:.0f} ms**", f"{say['hitches']}: **{fast['hitches']}**{than('hitches')}", f"{say['worst']}: **{fast['worst'] / 1000:.1f} s**"]
         found.append({"name": f"🎮 {say['performance']}", "value": "\n".join(lines), "inline": True})
 
     needs = resources(suite, build, folder)
-    lines = [f"{say['memory']}: **{needs['memory']} MB**" if needs["memory"] else "", f"{say['unity']}: **{needs['unity']} MB**{than('memory')}" if needs["unity"] else "",
-             f"{say['load']}: **{needs['load']:.0f} s**{than('load')}" if needs["load"] else "", f"{say['reload']}: **{needs['reload']:.0f} s**" if needs["reload"] else "",
+    lines = [f"{say['memory']}: **{needs['memory']} MB**" if needs["memory"] and not in_table else "", f"{say['unity']}: **{needs['unity']} MB**{than('memory')}" if needs["unity"] else "",
+             f"{say['load']}: **{needs['load']:.0f} s**{than('load')}" if needs["load"] and not in_table else "", f"{say['reload']}: **{needs['reload']:.0f} s**" if needs["reload"] else "",
              f"{say['size']}: **{needs['size']:g} MB**{than('size')}" if needs["size"] else ""]
     if any(lines):
         found.append({"name": f"💾 {say['resources']}", "value": "\n".join(filter(None, lines)), "inline": True})
 
-    table = tier_table(suite, folder, say)
     if table:
         found.append({"name": f"📊 {say['tiers']}", "value": table[:1024], "inline": False})
 
-    tests = []
+    tests, fine = [], []
     for plan in suite["plans"]:
         cases = plan["cases"]
+        if brief and plan["passed"]:
+            fine.append(f"{plan['name']} {sum(case['result'] == 'Pass' for case in cases)}/{len(cases)}")
+            continue
         tests.append(f"{'✅' if plan['passed'] else '❌'} {plan['name']} {sum(case['result'] == 'Pass' for case in cases)}/{len(cases)}" + (f" · {duration(plan['seconds'])}" if plan.get("seconds") else ""))
+    if fine:
+        tests.append(f"✅ {' · '.join(fine)}")
     found.append({"name": f"🧪 {say['tests']}", "value": "\n".join(tests)[:1000], "inline": False})
 
     devices, all_emulators = [], True
@@ -157,7 +179,7 @@ def fields(suite, build, folder, say):
         samples = [sample for plan in plans for sample in samples_of(plan, folder)]
         heat = 0 if emulator else max((sample.get("temperature") or 0 for sample in samples), default=0)
         facts = [f"{fast['fps']:.0f} FPS" if fast else "", f"{max(sample.get('pssMb') or 0 for sample in samples)} MB" if samples else "", f"{heat:.0f} °C" if heat else ""]
-        devices.append(f"{'🖥️ ' + say['emulator'] if emulator else '📱'} {device['name']}: {' · '.join(filter(None, facts)) or '-'}")
+        devices.append(f"{'🖥️ ' + say['emulator'] if emulator else '📱'} {device['name']}" + ("" if in_table else f": {' · '.join(filter(None, facts)) or '-'}"))
     if devices:
         note = f"\n*{say['emulator_note']}*" if all_emulators else ""
         found.append({"name": f"📱 {say['devices']}", "value": "\n".join(devices)[:850] + note, "inline": False})

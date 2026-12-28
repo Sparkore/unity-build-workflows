@@ -53,7 +53,9 @@ shared out, before the other plans. Emulators play it one after another, because
 - A scenario writes its own figures with `ctx.Metric("max60", 140)` (Core); more has to be better. `metrics` has the names people read and
   the order of the rows. Such a test is left out of the average frame rate, and is compared with earlier builds by its figures.
 - An emulator has the speed of the PC, whatever its settings. It is good to compare builds, and shows a lack of memory; only a real phone
-  says what a tier reaches. Emulators are marked with `*`.
+  says what a tier reaches. Emulators are named under the table.
+- The table is made for a phone: 34 characters with three devices. Keep a name to 17 characters, and put what rows share in front of `: `
+  (`"max60": "Most enemies: 60 FPS"`): it becomes a heading. A longer name gets a line of its own.
 
 ## Set up
 
