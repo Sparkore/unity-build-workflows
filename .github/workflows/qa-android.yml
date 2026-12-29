@@ -122,6 +122,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             qa.json
+            qa-report.py
             .gitmodules
             discord.json
 
@@ -191,6 +192,18 @@ jobs:
           work="$(dirname "$(cygpath -u "$RUNNER_WORKSPACE" 2>/dev/null || printf '%s' "$RUNNER_WORKSPACE")")"
           python3 .qa/toolkit/scripts/qa/find_suspects.py --results ".qa/game/$PROJECT/qa-out/$RUN" --build .qa/build.json \
             --config ".qa/game/$PROJECT/qa.json" --history "$work/_qa-history/$GITHUB_REPOSITORY/$ENVIRONMENT-$kind.json"
+
+      # One workbook for people instead of the separate tables: the project's own qa-report.py next to qa.json. docs/QA.md, "One workbook".
+      - name: Make the workbook
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          PROJECT: ${{ inputs.project-path }}
+        run: |
+          report=".qa/game/$PROJECT/qa-report.py"
+          [ -f "$report" ] && [ -d ".qa/game/$PROJECT/qa-out/$RUN" ] || exit 0
+          [ -d .qa/python/openpyxl ] || python3 -m pip install --quiet --disable-pip-version-check --target .qa/python openpyxl==3.1.5
+          PYTHONPATH=.qa/python python3 "$report" ".qa/game/$PROJECT/qa-out/$RUN"
 
       # Off while the QA_DRIVE_FOLDER variable is empty. A failed upload is a warning. docs/QA.md, "Results in Google Drive".
       - name: Keep the results in Google Drive

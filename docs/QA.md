@@ -124,12 +124,17 @@ A suite can have its own rule. Tests that make figures and not only pass or fail
 
 **Tables:** whatever a test leaves in its plan's folder for people is posted right after the summary: the text of `*-summary.txt`, and `*.csv` and `*-findings.txt` as files.
 
+**One workbook:** tables for designers are easier to read as one file. When the project has a `qa-report.py` next to its `qa.json`, the job calls
+it after the tests with the run's folder (`python3 qa-report.py qa-out/<run>`; `openpyxl` is there). It writes an `.xlsx` into the folder of a
+plan. That one becomes a Google Sheet in Drive, with a link in the Discord report, and the plan's `*.csv` are then only in `results.zip`. When the
+script fails, the tables are kept one by one as before.
+
 ## Results in Google Drive
 
 Discord is for the day, Drive for looking back. With the variable `QA_DRIVE_FOLDER` every run is kept, also a clean one, and the report on Discord links to it:
 
 ```
-<QA_DRIVE_FOLDER> / Staging / Staging 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table, a folder per failed test (pictures in order, log.txt), results.zip (everything)
+<QA_DRIVE_FOLDER> / Staging / Staging 1.2.0 (194) / FAIL full #57-1 / Report (Doc), one Sheet per table (or one for all of a plan, see above), a folder per failed test (pictures in order, log.txt), results.zip (everything)
 ```
 
 Each environment has its folder (Development, Staging, Production). A build that is played again gets another folder next to the first; nothing is overwritten.

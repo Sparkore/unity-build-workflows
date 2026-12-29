@@ -10,6 +10,13 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.12.0] — 2026-12-29
+
+### Added
+
+- **One workbook of a QA run.** A project can have a `qa-report.py` next to its `qa.json`; the job runs it after the tests. The `.xlsx` it writes
+  becomes one Google Sheet in Drive, linked from the Discord report, instead of a Sheet for every table (`docs/QA.md`, "One workbook").
+
 ## [9.11.0] — 2026-12-28
 
 ### Changed

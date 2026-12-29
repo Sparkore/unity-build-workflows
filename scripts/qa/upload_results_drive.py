@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keeps a suite's results in Google Drive, to look at them long after the build: a folder for the environment (Development, Staging,
-Production), in it one for the build, in that one for each run with the report (Google Doc), every table of the tests (Google Sheet), a folder for each failed test with its pictures in order and its log, and
+Production), in it one for the build, in that one for each run with the report (Google Doc), every table of the tests (Google Sheet; one with
+all of them when the project's qa-report.py made a workbook), a folder for each failed test with its pictures in order and its log, and
 results.zip with everything (logs, pictures, tables).
 
   upload_results_drive.py --results qa-out/<run> --build build.json --folder <ID or link> --title Development --run 12-1
@@ -8,7 +9,7 @@ results.zip with everything (logs, pictures, tables).
 
 Environment: FIREBASE_SERVICE_ACCOUNT_JSON, the service account of the builds. Its e-mail needs the role Content manager or Contributor in
 the folder, and the Google Drive API has to be on in its Google Cloud project. A folder of a shared drive: a service account has no space of its own.
-Writes drive.json ({"url": ..., "cases": {"plan/test": link}}) into the results; post_results_discord.py links to it. A failed upload is a warning, never a failed job.
+Writes drive.json ({"url": ..., "cases": {"plan/test": link}, "sheets": {"plan": {"workbook": link}}}) into the results; post_results_discord.py links to it. A failed upload is a warning, never a failed job.
 
 Then it tidies up the environment's folder: builds older than `qa.keepDays` of the config ({"development": 14, "staging": 60}) go to the bin
 of the drive, where Google deletes them after 30 days. An environment without a number is kept for good. Only folders that this script made
@@ -27,6 +28,8 @@ KEEP_NEWEST = 5      # builds of an environment that stay, however old
 OURS = {"qaResults": "build"}   # a mark on the folders of builds that only this account's project sees: nothing else is ever tidied up
 MOST_PICTURES = 40   # of one failed test: the last ones, each is an upload
 FOLDER, DOC, SHEET = (f"application/vnd.google-apps.{kind}" for kind in ("folder", "document", "spreadsheet"))
+
+TABLES = {".csv": "text/csv", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 
 class DriveError(Exception):
@@ -91,11 +94,12 @@ class Drive:
         self.request("PATCH", f"{API}/{key}?supportsAllDrives=true", json.dumps({"trashed": True}).encode(), {"Content-Type": "application/json"})
 
     def upload(self, name, parent, data, kind, becomes=None):
-        """Google turns a text into a Doc and a CSV into a Sheet when `becomes` says so."""
+        """Google turns a text into a Doc and a table into a Sheet when `becomes` says so. Returns its link."""
         about = {"name": name, "parents": [parent], **({"mimeType": becomes} if becomes else {})}
-        headers, _ = self.request("POST", f"{UPLOAD}?uploadType=resumable&supportsAllDrives=true", json.dumps(about).encode(),
+        headers, _ = self.request("POST", f"{UPLOAD}?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink", json.dumps(about).encode(),
                                   {"Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": kind, "X-Upload-Content-Length": str(len(data))})
-        self.request("PUT", headers["Location"], data, {"Content-Type": kind})
+        _, made = self.request("PUT", headers["Location"], data, {"Content-Type": kind})
+        return made.get("webViewLink", "")
 
 
 def pack(results):
@@ -146,10 +150,13 @@ def store(drive, args, suite, build):
     parent, _ = drive.folder(f"{args.title} {build.get('version', '')} ({build.get('build', '?')})", environment_folder(drive, args), OURS)
     place, url = drive.folder(f"{'PASS' if suite['passed'] else 'FAIL'} {suite['suite']} #{args.run}", parent)
     drive.upload("Report", place, report(suite, args.results, build, args.title, args.run_url).encode(), "text/markdown", DOC)
+    sheets = {}
     for plan in suite["plans"]:
         for path in tables_of(args.results / plan["name"])[1]:
-            if path.suffix == ".csv":
-                drive.upload(path.stem, place, path.read_bytes(), "text/csv", SHEET)
+            if path.suffix in TABLES:
+                link = drive.upload(path.stem, place, path.read_bytes(), TABLES[path.suffix], SHEET)
+                if path.suffix == ".xlsx" and link:
+                    sheets.setdefault(plan["name"], {})[path.stem] = link
         for path in sorted((args.results / plan["name"]).glob("crash-*.txt")):
             drive.upload(f"{plan['name']} - {path.name}", place, path.read_bytes(), "text/plain")
     drive.upload("results.zip", place, pack(args.results), "application/zip")
@@ -165,7 +172,7 @@ def store(drive, args, suite, build):
             cases[f"{plan['name']}/{case['id']}"] = link
     except DriveError as error:
         print(f"::warning title=QA pictures not in Drive::They are in results.zip. {error}")
-    return {"url": url, "cases": cases}
+    return {"url": url, "cases": cases, "sheets": sheets}
 
 
 def main():
