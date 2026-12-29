@@ -264,14 +264,16 @@ def failed_picture(case, folder):
 
 
 def tables_of(folder):
-    """(text, files) of what the tests of a plan left for people: the text of *-summary.txt, and the tables and notes themselves."""
+    """(text, files) of what the tests of a plan left for people: the text of *-summary.txt, and the tables and notes themselves. A workbook
+    (*.xlsx, made by the project's qa-report.py) has the tables in it: then they are not listed one by one."""
     text = "\n\n".join(path.read_text(encoding="utf-8-sig", errors="replace").strip() for path in sorted(folder.glob("*-summary.txt")))
-    return text, [*sorted(folder.glob("*.csv")), *sorted(folder.glob("*-findings.txt"))]
+    return text, [*(sorted(folder.glob("*.xlsx")) or sorted(folder.glob("*.csv"))), *sorted(folder.glob("*-findings.txt"))]
 
 
 def table_messages(plan, folder, is_kept=False):
-    """What the tests of a plan say about their tables, and the tables themselves unless Drive has them (as Sheets)."""
+    """What the tests of a plan say about their tables, and the tables themselves unless Drive has them (as Sheets): then a link to its workbook."""
     text, paths = tables_of(folder)
+    text = "\n\n".join(filter(None, [text, *(f"📄 [{name}]({link})" for name, link in drive_sheets(folder.parent, plan["name"]).items())]))
     paths = [] if is_kept else paths
     files = [(path.name, path.read_bytes()) for path in paths if 0 < path.stat().st_size <= MAX_FILE]
     if text or files:
@@ -287,6 +289,14 @@ def drive_link(folder, case=None):
         return kept["url"] if case is None else kept.get("cases", {}).get(case, "")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
+
+
+def drive_sheets(folder, plan):
+    """{name: link} of the workbooks of a plan in Google Drive."""
+    try:
+        return dict(json.loads((folder / "drive.json").read_text(encoding="utf-8"))["sheets"][plan])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 CONTENT = re.compile(r"\[RemoteContent\] \w+: env '(\w*)'.*?assets (\S*) \((\w*), loaded (\w+)\), data (\S*) \(blueprints [^,]*, (\w*), loaded (\w+)\)")

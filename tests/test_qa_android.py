@@ -230,7 +230,7 @@ class TestDrive:
                 return Answer(b"{}")
             if request.method == "PUT":
                 uploads[request.full_url]["data"] = request.data
-                return Answer(b"{}")
+                return Answer(json.dumps({"id": "s", "webViewLink": request.full_url.replace("up", "sheet")}).encode())
             about, key = json.loads(request.data), f"f{len(files) + len(uploads)}"
             if "uploadType" in request.full_url:
                 uploads[f"https://up/{key}"] = {**about, "kind": request.headers["X-upload-content-type"]}
@@ -240,7 +240,7 @@ class TestDrive:
             files[key] = about
             return Answer(json.dumps({"id": key, "webViewLink": f"https://drive/{key}"}).encode())
 
-        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan").mkdir(exist_ok=True)
         for name in ("0.jpg", "1.jpg", "2.jpg"):
             (tmp_path / "plan" / name).write_bytes(b"x")
         (tmp_path / "plan/campaign-play.csv").write_text("a,b")
@@ -267,6 +267,15 @@ class TestDrive:
         assert report["mimeType"] == drive.DOC and "27 of 30" in report["data"].decode() and table["mimeType"] == drive.SHEET and table["kind"] == "text/csv"
         assert "mimeType" not in archive and "plan/campaign-play.csv" in zipfile.ZipFile(io.BytesIO(archive["data"])).namelist()
         assert "https://drive/" in results.drive_link(tmp_path)
+
+    def test_a_workbook_takes_the_place_of_the_tables(self, monkeypatch, tmp_path):
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan/Balance.xlsx").write_bytes(b"PK")
+        _, uploads = self.upload(monkeypatch, tmp_path)
+        assert [(one["name"], one.get("mimeType")) for one in uploads] == [("Report", drive.DOC), ("Balance", drive.SHEET), ("results.zip", None)]
+        assert uploads[1]["kind"].endswith("spreadsheetml.sheet") and "plan/campaign-play.csv" in zipfile.ZipFile(io.BytesIO(uploads[2]["data"])).namelist()
+        (message, files), = results.table_messages({"name": "plan"}, tmp_path / "plan", is_kept=True)
+        assert "[Balance](https://sheet/" in message["embeds"][0]["description"] and files == []
 
     def test_each_environment_has_its_folder(self, monkeypatch, tmp_path):
         files, _ = self.upload(monkeypatch, tmp_path, more=("--environment", "staging"))
