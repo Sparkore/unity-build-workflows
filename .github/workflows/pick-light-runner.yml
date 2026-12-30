@@ -1,0 +1,31 @@
+# pick-light-runner.yml — where do the jobs without Unity run this time?
+#
+# A tiny job asks for a GitHub-hosted runner. If GitHub refuses to start it (failed payment, spending limit), the run
+# goes on with the runner in the repository variable LIGHT_RUNNER_LABELS. Without that variable the answer is always
+# ubuntu-latest. Pass the output to `light-runner-labels` of the other workflows.
+#
+# It notices a refusal, not a queue: when GitHub accepts the job but has no machine free, the run waits.
+
+name: Pick light runner
+
+on:
+  workflow_call:
+    outputs:
+      labels:
+        description: JSON array for `runs-on`
+        value: ${{ jobs.probe.outputs.up != 'true' && vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]' }}
+
+permissions: {}
+
+jobs:
+  probe:
+    name: GitHub runner
+    runs-on: ubuntu-latest   # never the variable: this job finds out whether GitHub starts it
+    continue-on-error: true  # a refusal must not fail the run
+    timeout-minutes: 2
+    outputs:
+      up: ${{ steps.up.outputs.up }}
+    steps:
+      - id: up
+        shell: bash
+        run: echo "up=true" >> "${GITHUB_OUTPUT}"

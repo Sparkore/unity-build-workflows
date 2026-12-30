@@ -15,6 +15,11 @@ name: Sync IAP products
 on:
   workflow_call:
     inputs:
+      light-runner-labels:
+        description: Runner of the jobs without Unity, a JSON array. Empty = variable LIGHT_RUNNER_LABELS, else ubuntu-latest. See pick-light-runner.yml.
+        type: string
+        required: false
+        default: ''
       csv-path:
         description: >-
           Product CSV in the caller's repository. `{version}` in it is replaced
@@ -86,7 +91,7 @@ jobs:
   sync:
     name: ${{ inputs.mode }} ${{ inputs.store }}
     # A clean GitHub machine: no Unity is needed. With LIGHT_RUNNER_LABELS the store keys reach that runner.
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 20
     environment: ${{ inputs.mode == 'apply' && inputs.apply-environment || '' }}
     # Two runs must not write at the same time, and a run that writes is never cut short.

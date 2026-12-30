@@ -530,7 +530,7 @@ def test_publish_runs_on_a_hosted_runner_by_default_with_read_only_permissions(p
     # cleanup-artifacts takes the caller's token as granted instead of requesting actions: write.
     assert "permissions" not in publish_wf
     assert publish_wf["jobs"]["publish"]["permissions"] == {"contents": "read", "actions": "read"}
-    assert publish_wf["jobs"]["publish"]["runs-on"] == """${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
+    assert publish_wf["jobs"]["publish"]["runs-on"] == """${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
     assert "permissions" not in publish_wf["jobs"]["cleanup-artifacts"]
     assert publish_wf["jobs"]["notify"]["permissions"] == {"contents": "read", "actions": "read"}
 

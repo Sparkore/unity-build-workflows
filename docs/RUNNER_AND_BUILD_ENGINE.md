@@ -29,7 +29,20 @@ Config, checks, reports, content publishing and the IAP sync run on `ubuntu-late
 gh variable set LIGHT_RUNNER_LABELS --body '["ci-light"]'
 ```
 
-GitHub gives no way to fall back by itself: `runs-on` is fixed before a job starts, and a refused job has already failed the run.
+To use GitHub's runners and fall back only when GitHub refuses, call `pick-light-runner.yml` first and pass on its answer:
+
+```yaml
+jobs:
+  runner:
+    uses: Sparkore/unity-build-workflows/.github/workflows/pick-light-runner.yml@<ref>
+  build:
+    needs: runner
+    uses: Sparkore/unity-build-workflows/.github/workflows/unity-pipeline.yml@<ref>
+    with:
+      light-runner-labels: ${{ needs.runner.outputs.labels }}
+```
+
+It notices a refusal (failed payment, spending limit). It does not notice a long queue at GitHub, or your own runner being off: then the run waits.
 
 Use a **runner of its own**, not one that builds:
 

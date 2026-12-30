@@ -9,6 +9,11 @@ name: Serve content (reusable)
 on:
   workflow_call:
     inputs:
+      light-runner-labels:
+        description: Runner of the jobs without Unity, a JSON array. Empty = variable LIGHT_RUNNER_LABELS, else ubuntu-latest. See pick-light-runner.yml.
+        type: string
+        required: false
+        default: ''
       env:
         description: "Hub environment: dev or staging."
         required: true
@@ -44,7 +49,7 @@ on:
 jobs:
   serve:
     name: Serve in ${{ inputs.env }}
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     permissions:
       contents: read

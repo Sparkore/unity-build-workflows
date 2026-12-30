@@ -122,8 +122,17 @@ def test_a_runner_for_light_jobs_only_is_not_offered(tmp_path):
 
 
 def test_jobs_without_unity_follow_the_light_runner_variable():
-    expected = """${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
+    expected = """${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
     for name in ("unity-pipeline", "content-plan", "publish-content", "serve-content", "sync-iap-products", "sync-runner-choices"):
         jobs = yaml.safe_load((REPO_ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8"))["jobs"]
         found = {job: spec["runs-on"] for job, spec in jobs.items() if "runs-on" in spec}
         assert found and set(found.values()) == {expected}, (name, found)
+
+
+def test_the_probe_asks_github_and_never_fails_the_run():
+    wf = yaml.safe_load((REPO_ROOT / ".github/workflows/pick-light-runner.yml").read_text(encoding="utf-8"))
+    probe = wf["jobs"]["probe"]
+    assert probe["runs-on"] == "ubuntu-latest" and probe["continue-on-error"] is True
+    assert "if" not in probe, "a skipped probe would skip every job that needs it"
+    value = wf[True]["workflow_call"]["outputs"]["labels"]["value"]
+    assert value == """${{ jobs.probe.outputs.up != 'true' && vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]' }}"""

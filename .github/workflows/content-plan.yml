@@ -15,6 +15,11 @@ name: Content plan (reusable)
 on:
   workflow_call:
     inputs:
+      light-runner-labels:
+        description: Runner of the jobs without Unity, a JSON array. Empty = variable LIGHT_RUNNER_LABELS, else ubuntu-latest. See pick-light-runner.yml.
+        type: string
+        required: false
+        default: ''
       targets:
         description: The CONTENT_TARGETS variable (docs/REMOTE_CONTENT.md).
         required: true
@@ -81,7 +86,7 @@ on:
 jobs:
   plan:
     name: Plan
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     permissions:
       contents: read

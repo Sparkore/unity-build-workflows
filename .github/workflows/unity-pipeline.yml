@@ -13,6 +13,11 @@ name: Unity Pipeline (Reusable)
 on:
   workflow_call:
     inputs:
+      light-runner-labels:
+        description: Runner of the jobs without Unity, a JSON array. Empty = variable LIGHT_RUNNER_LABELS, else ubuntu-latest. See pick-light-runner.yml.
+        type: string
+        required: false
+        default: ''
       # ── Toolkit location ──────────────────────────────────────────────────
       project-path:
         description: "Path to the Unity project root relative to the workspace root."
@@ -448,7 +453,7 @@ jobs:
   # docs/ENVIRONMENT_VARIABLES.md
   select-environment:
     name: Select Environment
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       name: ${{ steps.select.outputs.secrets-environment }}
     steps:
@@ -495,7 +500,7 @@ jobs:
   resolve-config:
     name: Resolve Build Config
     needs: [select-environment]
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     # Declaring the environment makes every vars.* below resolve to the
     # environment's value first (BUILD_PLATFORMS, BUILD_NUMBER_OFFSET, ...).
     # Empty (pull requests, BUILD_ENVIRONMENT_SECRETS=false) = repository only.
@@ -1033,7 +1038,7 @@ jobs:
     name: Validate Unity Project
     needs: [resolve-config]
     if: needs.resolve-config.result == 'success'
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1114,7 +1119,7 @@ jobs:
     if: >-
       needs.resolve-config.result == 'success' &&
       needs.resolve-config.outputs.uses-docker == 'true'
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       license-valid: ${{ steps.check.outputs.valid }}
     steps:
@@ -1255,7 +1260,7 @@ jobs:
     name: Quality Gate
     needs: [resolve-config, validate-project, validate-license, unity-tests]
     if: always()
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     outputs:
       passed: ${{ steps.gate.outputs.passed }}
       blocking-stage: ${{ steps.gate.outputs.blocking-stage }}
@@ -1553,7 +1558,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.resolve-config.outputs.validate-matrix) }}
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@v4
@@ -1702,7 +1707,7 @@ jobs:
       needs.build.result == 'success' &&
       (needs.validate-artifact.result == 'success' || needs.validate-artifact.result == 'skipped') &&
       (vars.ARTIFACT_STORAGE || 'github') != 'firebase'
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@v4
@@ -1795,7 +1800,7 @@ jobs:
       - validate-artifact
       - release-manifest
     if: always()
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     environment: ${{ needs.resolve-config.outputs.gh-environment }}
     outputs:
       overall: ${{ steps.report.outputs.overall }}
@@ -1901,7 +1906,7 @@ jobs:
       - validate-artifact
       - final-report
     if: always()
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       # A local (./) composite action resolves from the runner workspace, which
       # for a reusable workflow is the CALLER's repo — not this toolkit. So we
