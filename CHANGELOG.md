@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.17.0] — 2026-12-30
+
+### Added
+
+- **Every AAB build says whether Google Play will warn about it.** `scripts/android/check_play_quality.py` reads the R8 percentages, the native
+  symbols and the density splits from the bundle. A gap is a warning, never a failed build. docs/ANDROID.md has the fixes.
+- `check_store_setup.py` looks at the same settings in the project, without a build.
+
 ## [9.16.1] — 2026-12-30
 
 ### Fixed

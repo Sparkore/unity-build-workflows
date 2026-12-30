@@ -2205,6 +2205,18 @@ jobs:
         run: |
           python3 .toolkit/scripts/android/upload_crashlytics_symbols.py --artifact "${ARTIFACT_PATH}"
 
+      # ── Step 11a'': Google Play quality ───────────────────────────────────
+      # Here and not in validate-artifact, because that job is skipped with
+      # firebase storage. Only warns.
+      - name: Check Google Play quality
+        if: ${{ always() && inputs.platform == 'Android' && endsWith(steps.manifest.outputs.artifact-path, '.aab') }}
+        continue-on-error: true
+        shell: bash
+        env:
+          ARTIFACT_PATH: ${{ steps.manifest.outputs.artifact-path }}
+        run: |
+          python3 .toolkit/scripts/android/check_play_quality.py --artifact "${ARTIFACT_PATH}"
+
       # ── Step 11b: Surface what the log says ────────────────────────────────
       # A failed Unity build used to say "Process completed with exit code 1"
       # and leave the reason inside an 8 MB Editor.log in an artifact. The one

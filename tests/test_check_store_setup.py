@@ -27,7 +27,11 @@ def game(tmp_path):
     write(tmp_path / "Assets/Settings/Build Profiles/Android_Release.asset",
           "MonoBehaviour:\n  m_ScriptingDefines:\n  - PRODUCTION\n  m_X:\n"
           f"    - line: '|   applicationIdentifier:'\n    - line: '|     Android: {APP}'\n    - line: '|   buildNumber:'\n"
-          "    - line: '|     Standalone: ENABLE_DEBUG'\n")   # another platform's defines do not matter
+          "    - line: '|     Standalone: ENABLE_DEBUG'\n"   # another platform's defines do not matter
+          "    - line: '|   AndroidMinifyRelease: 1'\n        m_DebugSymbolLevel: 2\n        m_DebugSymbolFormat: 7\n")
+    write(tmp_path / "Assets/Plugins/Android/mainTemplate.gradle", "    implementation 'com.applovin.mediation:vungle-adapter:7.7.4.0'\n")
+    write(tmp_path / "Assets/Plugins/Android/launcherTemplate.gradle",
+          "ignoreFrom 'com.applovin.mediation:vungle-adapter'\ndensity {\n    // Unity says false\n    enableSplit true\n}\n")
     write(tmp_path / "Assets/google-services.json", json.dumps(
         {"project_info": {"project_id": "p1"}, "client": [{"client_info": {"android_client_info": {"package_name": APP}}}]}))
     (tmp_path / "Assets/GoogleService-Info.plist").write_bytes(plistlib.dumps({"BUNDLE_ID": APP, "PROJECT_ID": "p1"}))
@@ -68,6 +72,29 @@ def test_each_gap_is_reported(game, capsys, file, old, new, expected):
     edit(game / file, old, new)
     code, out = run(game, capsys)
     assert code == 1 and any(line.startswith("MISSING") and expected in line for line in out.splitlines()), out
+
+
+RELEASE = "Assets/Settings/Build Profiles/Android_Release.asset"
+LAUNCHER = "Assets/Plugins/Android/launcherTemplate.gradle"
+
+
+@pytest.mark.parametrize("file,old,new,expected", [
+    (RELEASE, "AndroidMinifyRelease: 1", "AndroidMinifyRelease: 0", "R8 in build profile Android_Release: off"),
+    (RELEASE, "m_DebugSymbolFormat: 7", "m_DebugSymbolFormat: 5", "symbols in the app bundle, Android_Release: off"),
+    (RELEASE, "m_DebugSymbolLevel: 2", "m_DebugSymbolLevel: 1", "symbols in the app bundle, Android_Release: off"),
+    (LAUNCHER, "enableSplit true", "enableSplit false", "density splits: off"),
+    (LAUNCHER, "ignoreFrom", "// nothing", "R8 rules of the MAX Vungle adapter"),
+])
+def test_play_quality_gaps_are_warnings(game, capsys, file, old, new, expected):
+    edit(game / file, old, new)
+    code, out = run(game, capsys)
+    assert code == 0 and any(line.startswith("warn") and expected in line for line in out.splitlines()), out
+
+
+def test_player_settings_count_when_the_profile_has_no_own_ones(game, capsys):
+    edit(game / RELEASE, "AndroidMinifyRelease: 1", "x: 1")
+    edit(game / "ProjectSettings/ProjectSettings.asset", "  buildNumber:", "  AndroidMinifyRelease: 1\n  buildNumber:")
+    assert "0 to look at" in run(game, capsys)[1]
 
 
 def test_a_missing_licence_key_is_reported(game, capsys):

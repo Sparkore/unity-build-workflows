@@ -142,6 +142,35 @@ def check_iap(root, platforms):
     yield OK if good else MISSING, "Google Play licence key", "set" if good else "empty or cut off: receipts cannot be checked"
 
 
+def check_play_quality(root, platforms):
+    """Settings behind the Play Console's optimisation warnings. docs/ANDROID.md, Google Play quality."""
+    if "Android" not in platforms:
+        return
+    settings = read(root / "ProjectSettings/ProjectSettings.asset")
+    android = [p for p in sorted((root / "Assets").rglob("*.asset"))
+               if "Build Profiles" in p.parts and p.stem.lower().startswith("android")]
+    profiles = [p for p in android if "release" in p.stem.lower()] or android
+    for path in profiles:
+        text = read(path)
+        own = re.search(r"AndroidMinifyRelease: (\d)", text) or re.search(r"AndroidMinifyRelease: (\d)", settings)
+        on = bool(own) and own.group(1) == "1"
+        yield OK if on else WARN, f"R8 in build profile {path.stem}", "on" if on else "off (Minify > Release)"
+        level, form = field(text, "m_DebugSymbolLevel"), field(text, "m_DebugSymbolFormat")
+        inside = level.isdigit() and int(level) >= 2 and form.isdigit() and int(form) & 2      # 2 = include in the app bundle
+        yield OK if inside else WARN, f"symbols in the app bundle, {path.stem}", "on" if inside else "off: no function names in the Play Console"
+    if not profiles:
+        yield WARN, "Android build profile", "none found: R8 and symbols not checked"
+
+    plugins = root / "Assets/Plugins/Android"
+    launcher, main_gradle = read(plugins / "launcherTemplate.gradle"), read(plugins / "mainTemplate.gradle")
+    density = re.search(r"density\s*\{[^}]*enableSplit\s*=?\s*true", launcher)
+    yield OK if density else WARN, "density splits", "on" if density else "off: Unity's own launcherTemplate.gradle turns them off"
+    if "mediation:vungle-adapter" in main_gradle:
+        ignored = re.search(r"ignoreFrom[^\n]*vungle-adapter", launcher)
+        yield OK if ignored else WARN, "R8 rules of the MAX Vungle adapter", \
+            "ignored" if ignored else "one of them keeps all of com.google.android.gms.internal and can put R8 under Google's 25%"
+
+
 def gh_names(kind, repo, environment=None):
     command = ["gh", kind, "list", "-R", repo, "--json", "name"] + (["-e", environment] if environment else [])
     done = subprocess.run(command, capture_output=True, text=True)
@@ -183,7 +212,8 @@ def main(argv=None):
         parser.error("--platforms takes Android, iOS or both")
 
     rows = [*check_identity(root, args.app_id, platforms), *check_firebase(root, args.app_id, platforms),
-            *check_ads(root, platforms), *check_iap(root, platforms)]
+            *check_ads(root, platforms), *check_iap(root, platforms),
+            *check_play_quality(root, platforms)]
     if args.repo:
         try:
             rows += check_github(args.repo, args.environment, platforms)
