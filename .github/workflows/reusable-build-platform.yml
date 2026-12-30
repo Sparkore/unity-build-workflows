@@ -2133,7 +2133,8 @@ jobs:
       # Firebase / R2 / local for testers (BUILD_DELIVERY), Google Play
       # internal and TestFlight when ARTIFACT_STORAGE=firebase. In this job,
       # not a job of its own: with firebase storage the binary exists only on
-      # this runner's disk. Delivery never fails the build. `id: publish`
+      # this runner's disk. Delivery to testers never fails the build; a failed
+      # store upload does, in the step before the job outputs. `id: publish`
       # feeds download-url / direct-url to the result file below.
       - name: Deliver the build
         id: publish
@@ -2293,6 +2294,16 @@ jobs:
             Editor-activate.log
           if-no-files-found: ignore
           retention-days: ${{ inputs.log-retention-days }}
+
+      # ── Step 12b: A store build that did not reach its store is not green ──
+      # Last, so the logs, symbols and artifacts above are kept, and before the
+      # job outputs, so JOB_STATUS and the Discord report say failure too.
+      - name: Check the store upload
+        if: ${{ always() && steps.publish.outputs.store-upload == 'failure' }}
+        shell: bash
+        run: |
+          echo "::error title=Store upload failed::The build is fine, but it did not reach Google Play / TestFlight. See the Fastlane output in 'Deliver the build'."
+          exit 1
 
       # ── Step 13: Set job outputs (always) ─────────────────────────────────
       # Examines build step outcomes to produce a canonical result string:

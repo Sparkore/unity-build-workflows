@@ -21,6 +21,11 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 - The product sync reads six App Store products at the same time instead of one.
 
+### Fixed
+
+- **A failed Google Play or TestFlight upload fails the build.** It was only a warning, so a release that never reached its store was green on
+  GitHub and on Discord. A store without credentials is still skipped, and delivery to testers still never fails a build.
+
 ## [9.15.0] — 2026-12-30
 
 ### Added

@@ -5,8 +5,9 @@ description: >
   (BUILD_DELIVERY), and Google Play internal / TestFlight for a Production
   build when ARTIFACT_STORAGE=firebase. Runs in the build job, not a job of
   its own, because with firebase storage the binary exists only on the build
-  runner's disk. Delivery never fails a build; a store upload failure is a
-  warning on the run.
+  runner's disk. Nothing here fails the calling step; a store upload that
+  failed is reported in `store-upload`, and the build job then fails after its
+  last step. Delivery to testers never fails a build.
 
   Secrets and the R2 / publish-folder settings come in through the calling
   step's env (FIREBASE_SERVICE_ACCOUNT_JSON, GOOGLE_PLAY_SERVICE_ACCOUNT_JSON,
@@ -79,6 +80,9 @@ outputs:
   direct-url:
     description: Firebase direct download of the binary, signed for about one hour ('' otherwise).
     value: ${{ steps.publish.outputs.direct-url }}
+  store-upload:
+    description: "'failure' when the Google Play or TestFlight upload failed, else ''. A skipped upload (no credentials, not a store build) is not a failure."
+    value: ${{ (steps.play-upload.outcome == 'failure' || steps.testflight-upload.outcome == 'failure') && 'failure' || '' }}
 
 runs:
   using: composite
@@ -224,6 +228,7 @@ runs:
         working-directory: ${{ inputs.toolkit-path }}
 
     - name: Fastlane — Upload to Google Play
+      id: play-upload
       if: ${{ inputs.artifact-storage == 'firebase' && inputs.configuration == 'Production' && inputs.job-status == 'success' && inputs.platform == 'Android' }}
       continue-on-error: true
       env:
@@ -254,6 +259,7 @@ runs:
         fi
 
     - name: Fastlane — Upload to TestFlight
+      id: testflight-upload
       if: ${{ inputs.artifact-storage == 'firebase' && inputs.configuration == 'Production' && inputs.job-status == 'success' && inputs.platform == 'iOS' && inputs.sign-ios == 'true' && inputs.ipa-path != '' }}
       continue-on-error: true
       env:

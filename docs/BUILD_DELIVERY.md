@@ -28,7 +28,8 @@ of its own, because with `ARTIFACT_STORAGE=firebase` the binary exists only on
 the build runner's disk. The same action uploads a Production build to Google
 Play internal / TestFlight in that mode. Tester delivery runs even when a later
 step of the build failed; the store uploads run only when the job so far
-succeeded. Neither ever fails the build.
+succeeded. A failed delivery to testers never fails the build. A failed store
+upload does: the job goes red after its last step, with the logs and symbols kept.
 
 ## Choosing a provider
 
