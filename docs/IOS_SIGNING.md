@@ -26,7 +26,7 @@ Navigate to **Settings → Secrets and variables → Actions** in your game repo
 | `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD` | P12 export password |
 | `IOS_PROVISIONING_PROFILE_BASE64` | Base64-encoded `.mobileprovision` file |
 | `APP_STORE_CONNECT_KEY_ID` | App Store Connect API key ID (e.g. `AB1CD2EF3G`) |
-| `APP_STORE_CONNECT_ISSUER_ID` | App Store Connect issuer ID (UUID) of a **team** key. Leave unset for an individual key (Step 3) |
+| `APP_STORE_CONNECT_ISSUER_ID` | App Store Connect issuer ID (UUID) of a **team** key. Leave unset for an individual key, or set it to `individual` in an environment whose repository has a team key (Step 3) |
 | `APP_STORE_CONNECT_PRIVATE_KEY` | Contents of the `.p8` ASC API key file |
 | `UNITY_LICENSE` | Complete Unity `.ulf` license file content |
 | `UNITY_EMAIL` | Unity account email (for license activation) |

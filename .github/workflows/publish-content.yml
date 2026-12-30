@@ -162,7 +162,7 @@ jobs:
     # A clean GitHub machine: no Unity needed, and the storage keys stay off the shared build machines.
     # A failed or cancelled content build publishes nothing; the notify job reports it.
     if: inputs.build-result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     # Version numbers are allocated here: two publishes of one repository never run at once.
     concurrency:
@@ -277,7 +277,7 @@ jobs:
     name: Delete content artifacts
     needs: publish
     if: ${{ inputs.transfer == 'artifact' && inputs.delete-artifacts && needs.publish.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - name: Delete content artifacts
@@ -309,7 +309,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     steps:
       - name: Checkout toolkit

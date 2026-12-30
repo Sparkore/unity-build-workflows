@@ -7,7 +7,7 @@ a store product the CSV does not have is only reported. Run by .github/workflows
 Needs Python 3.8+ and the openssl command, no packages. Keys come from the environment and are never printed:
   GOOGLE_PLAY_SERVICE_ACCOUNT_JSON
   APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_PRIVATE_KEY (.p8 text, or Base64 of it)
-  APP_STORE_CONNECT_ISSUER_ID (team keys only; an individual key has none)
+  APP_STORE_CONNECT_ISSUER_ID (team keys only; unset or "individual" for an individual key)
 
 Guide: docs/IAP_PRODUCTS.md
 """
@@ -412,6 +412,8 @@ class AppStore:
         now = int(time.time())
         claims = {'iat': now, 'exp': now + 1100, 'aud': 'appstoreconnect-v1'}
         issuer = os.environ.get('APP_STORE_CONNECT_ISSUER_ID', '').strip()
+        if issuer.lower() == 'individual':   # an environment secret cannot be empty, and the repository may have a team key
+            issuer = ''
         claims.update({'iss': issuer} if issuer else {'sub': 'user'})   # team key / individual key
         return jwt({'alg': 'ES256', 'kid': env('APP_STORE_CONNECT_KEY_ID'), 'typ': 'JWT'}, claims, pem(env('APP_STORE_CONNECT_PRIVATE_KEY')))
 

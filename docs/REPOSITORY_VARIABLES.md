@@ -241,6 +241,7 @@ architecture, diagrams, and licensing guidance per mode.
 | `RUNNER_TYPE` | `github-hosted`, `self-hosted` | `github-hosted` | all flows | WHERE the job runs. |
 | `BUILD_ENGINE` | `docker`, `local` | `docker` | all flows | HOW Unity builds. |
 | `RUNNER_LABELS` | comma-separated labels | *(derived, see below)* | all flows | `runs-on` labels for the job. |
+| `LIGHT_RUNNER_LABELS` | JSON array, e.g. `["ci-light"]` | *(`ubuntu-latest`)* | all flows | Runner of the jobs without Unity: config, checks, reports, content publishing, IAP sync. Set it when GitHub-hosted runners are not available, delete it to go back. See [RUNNER_AND_BUILD_ENGINE.md](RUNNER_AND_BUILD_ENGINE.md#jobs-without-unity). |
 
 `RUNNER_LABELS` is **the switch that names a machine**. When it is unset (or
 set to `none`, `off` or `disabled`) and none of the per-OS labels below is set

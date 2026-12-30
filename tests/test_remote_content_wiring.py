@@ -525,12 +525,12 @@ def test_publish_reads_secrets_only_through_env(publish_wf):
     assert "--credentials-env" not in publish["run"] and "--hub-token-env" not in publish["run"]
 
 
-def test_publish_runs_on_a_hosted_runner_with_read_only_permissions(publish_wf):
+def test_publish_runs_on_a_hosted_runner_by_default_with_read_only_permissions(publish_wf):
     # Job-level, not workflow-level: a nested job may not ask for more than the caller grants (even skipped), so
     # cleanup-artifacts takes the caller's token as granted instead of requesting actions: write.
     assert "permissions" not in publish_wf
     assert publish_wf["jobs"]["publish"]["permissions"] == {"contents": "read", "actions": "read"}
-    assert publish_wf["jobs"]["publish"]["runs-on"] == "ubuntu-latest"
+    assert publish_wf["jobs"]["publish"]["runs-on"] == """${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
     assert "permissions" not in publish_wf["jobs"]["cleanup-artifacts"]
     assert publish_wf["jobs"]["notify"]["permissions"] == {"contents": "read", "actions": "read"}
 
