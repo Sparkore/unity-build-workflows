@@ -14,6 +14,7 @@ Guide: docs/IAP_PRODUCTS.md
 import argparse
 import base64
 import csv
+import hashlib
 import json
 import os
 import re
@@ -24,11 +25,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
 LOCALE = 'en-US'
+READERS = 6         # products read from the App Store at the same time
+PICTURE_WAIT = 3   # seconds between two looks at a picture that Apple checks
 
 
 class StoreError(Exception):
@@ -160,6 +164,20 @@ def http(method, url, body=None, headers=None, form=False):
             raise StoreError('%s %s: %s' % (method, path, getattr(e, 'reason', e))) from None
 
 
+def upload(operation, content):
+    """One part of a file, sent to the address the App Store gave for it (no store key goes there)."""
+    headers = {h['name']: h['value'] for h in operation.get('requestHeaders') or []}
+    part = content[operation['offset']:operation['offset'] + operation['length']]
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(operation['url'], part, headers, method=operation['method']), timeout=120):
+                return
+        except OSError as e:   # the same part may be sent again
+            if attempt == 3:
+                raise StoreError('upload of a picture: %s' % getattr(e, 'reason', e)) from None
+            time.sleep(2 * 2 ** attempt)
+
+
 def error_text(raw):
     """The message of a Google or Apple error body."""
     try:
@@ -221,7 +239,7 @@ def pem(value):
 
 @dataclass
 class Change:
-    """One difference. `field` is product, text, price or sale."""
+    """One difference. `field` is product, text, price, sale or screenshot."""
     product: str
     field: str
     old: str
@@ -234,7 +252,24 @@ def money(price):
     return '$%.2f' % price
 
 
-def diff(product, state):
+def md5(path):
+    with open(path, 'rb') as f:
+        return hashlib.md5(f.read()).hexdigest()   # the checksum Apple keeps of an uploaded file
+
+
+def find_screenshots(folder, products):
+    """Review pictures, one per product: {store ID: path}. A file is named <store ID>.png or .jpg."""
+    found = {}
+    for product in products:
+        for ending in ('.png', '.jpg', '.jpeg'):
+            path = os.path.join(folder, product.store_id + ending)
+            if os.path.isfile(path):
+                found[product.store_id] = path
+                break
+    return found
+
+
+def diff(product, state, screenshot=None):
     """Differences between the CSV and the store. `state` is None when the store does not have the product."""
     if state is None:
         if not product.active:
@@ -249,16 +284,20 @@ def diff(product, state):
         changes.append(Change(product.id, 'price', money(state['price']) if state['price'] is not None else 'none', money(product.price)))
     if state['active'] != product.active:
         changes.append(Change(product.id, 'sale', 'on sale' if state['active'] else 'not on sale', 'on sale' if product.active else 'not on sale'))
+    if screenshot and 'screenshot' in state and state['screenshot'] != md5(screenshot):
+        changes.append(Change(product.id, 'screenshot', 'another picture' if state['screenshot'] else 'missing', os.path.basename(screenshot)))
     return changes
 
 
-def sync(store, products, apply):
+def sync(store, products, apply, screenshots=None):
     """Reads the store, works out the changes and, with `apply`, writes them and reads the store again."""
+    screenshots = screenshots or {}
+    store.screenshots = screenshots
     states = store.read(products)
     result = {'status': 'same', 'changes': [], 'notes': store.notes(products, states)}
     changes = []
     for product in products:
-        todo = diff(product, states.get(product.store_id))
+        todo = diff(product, states.get(product.store_id), screenshots.get(product.store_id))
         changes += todo
         if not apply or not todo:
             continue
@@ -277,7 +316,7 @@ def sync(store, products, apply):
         result['status'] = 'changes'
         if apply:
             after = store.read(products)
-            left = [change for product in products for change in diff(product, after.get(product.store_id))]
+            left = [change for product in products for change in diff(product, after.get(product.store_id), screenshots.get(product.store_id))]
             result['status'] = 'error' if left else 'applied'
             result['notes'] = store.notes(products, after)
             result['notes'] += ['%s: the %s is still "%s" after writing. Run check again in a few minutes.' % (c.product, c.field, c.old) for c in left]
@@ -402,8 +441,8 @@ class AppStore:
     API = 'https://api.appstoreconnect.apple.com'
     EDITABLE = ('PREPARE_FOR_SUBMISSION', 'REJECTED', 'DEVELOPER_REJECTED')
 
-    def __init__(self, app_id, request=http, token=None):
-        self.app_id, self.request = app_id, request
+    def __init__(self, app_id, request=http, token=None, upload=upload):
+        self.app_id, self.request, self.upload, self.screenshots = app_id, request, upload, {}
         self.headers = {'Authorization': 'Bearer ' + (token or self.sign_in())}
         self.apple_id = self.territories = None
 
@@ -463,9 +502,11 @@ class AppStore:
             self.apple_id = apps[0]['id']
 
         wanted, states = {product.store_id for product in products}, {}
-        for iap in self.all('/v1/apps/%s/inAppPurchasesV2' % self.apple_id):
-            attributes = iap['attributes']
-            states[attributes['productId']] = self.state(iap) if attributes['productId'] in wanted else {'review': attributes.get('state')}
+        iaps = self.all('/v1/apps/%s/inAppPurchasesV2' % self.apple_id)
+        with ThreadPoolExecutor(READERS) as pool:   # about seven requests per product
+            read = pool.map(lambda iap: self.state(iap) if iap['attributes']['productId'] in wanted else {'review': iap['attributes'].get('state')}, iaps)
+            for iap, state in zip(iaps, read):
+                states[iap['attributes']['productId']] = state
         return states
 
     def state(self, iap):
@@ -477,8 +518,41 @@ class AppStore:
         if availability and availability.get('data'):
             countries = self.all('/v1/inAppPurchaseAvailabilities/%s/availableTerritories' % availability['data']['id'])
         attributes = text['attributes'] if text else {}
-        return {'name': attributes.get('name', ''), 'description': attributes.get('description') or '', 'price': price, 'active': bool(countries),
-                'id': id, 'review': iap['attributes'].get('state'), 'version': version, 'text': text, 'other_prices': other_prices}
+        state = {'name': attributes.get('name', ''), 'description': attributes.get('description') or '', 'price': price, 'active': bool(countries),
+                 'id': id, 'review': iap['attributes'].get('state'), 'version': version, 'text': text, 'other_prices': other_prices}
+        if self.screenshots:   # one more request per product, only when there are pictures to compare
+            shot = self.screenshot(id)
+            state['screenshot'] = shot['attributes'].get('sourceFileChecksum') if shot and self.delivery(shot) != 'FAILED' else None
+        return state
+
+    def screenshot(self, id):
+        return (self.get('/v2/inAppPurchases/%s/appStoreReviewScreenshot' % id) or {}).get('data')
+
+    @staticmethod
+    def delivery(shot):
+        return (shot['attributes'].get('assetDeliveryState') or {}).get('state')
+
+    def write_screenshot(self, id, path):
+        """Replaces the picture for Apple's reviewers. Players never see it."""
+        old = self.screenshot(id)
+        if old:
+            self.request('DELETE', self.API + '/v1/inAppPurchaseAppStoreReviewScreenshots/' + old['id'], None, self.headers)
+        with open(path, 'rb') as f:
+            content = f.read()
+        kind = 'inAppPurchaseAppStoreReviewScreenshots'
+        shot = self.send('POST', '/v1/' + kind, kind, {'fileName': os.path.basename(path), 'fileSize': len(content)},
+                         {'inAppPurchaseV2': self.ref('inAppPurchases', id)})
+        for operation in shot['attributes']['uploadOperations']:
+            self.upload(operation, content)
+        self.send('PATCH', '/v1/%s/%s' % (kind, shot['id']), kind, {'uploaded': True, 'sourceFileChecksum': md5(path)}, id=shot['id'])
+        for _ in range(20):   # Apple checks the picture's size and format now
+            shot = self.get('/v1/%s/%s' % (kind, shot['id']))['data']
+            if self.delivery(shot) in ('COMPLETE', 'FAILED'):
+                break
+            time.sleep(PICTURE_WAIT)
+        if self.delivery(shot) == 'FAILED':
+            errors = shot['attributes']['assetDeliveryState'].get('errors') or []
+            raise StoreError('Apple refused %s: %s' % (os.path.basename(path), '; '.join(e.get('description') or e.get('code', '') for e in errors)))
 
     def text(self, id):
         """The newest version of the product's metadata and its en-US text."""
@@ -519,7 +593,7 @@ class AppStore:
             if store_id not in known:
                 continue
             if state['review'] == 'MISSING_METADATA':
-                notes.append('%s: MISSING_METADATA. Usually the review screenshot, added by hand in App Store Connect' % known[store_id].id)
+                notes.append('%s: MISSING_METADATA. Usually the review screenshot (--screenshots, or by hand in App Store Connect)' % known[store_id].id)
             elif state['review'] != 'APPROVED':
                 notes.append('%s: %s' % (known[store_id].id, state['review']))
         return notes
@@ -532,7 +606,7 @@ class AppStore:
             iap = self.send('POST', '/v2/inAppPurchases', 'inAppPurchases',
                             {'name': product.id, 'productId': product.store_id, 'inAppPurchaseType': 'CONSUMABLE'}, {'app': self.ref('apps', self.apple_id)})
             version, text = self.text(iap['id'])
-            state, fields = {'id': iap['id'], 'version': version, 'text': text}, {'text', 'price', 'sale'}
+            state, fields = {'id': iap['id'], 'version': version, 'text': text}, {'text', 'price', 'sale', 'screenshot'}
 
         iap = self.ref('inAppPurchases', state['id'])
         point = self.price_point(product, state) if 'price' in fields else None   # first: an unknown price stops the product
@@ -548,6 +622,8 @@ class AppStore:
                 self.territories = [self.ref('territories', t['id']) for t in self.all('/v1/territories')]
             self.send('POST', '/v1/inAppPurchaseAvailabilities', 'inAppPurchaseAvailabilities', {'availableInNewTerritories': product.active},
                       {'inAppPurchase': iap, 'availableTerritories': self.territories if product.active else []})
+        if 'screenshot' in fields and product.store_id in self.screenshots:
+            self.write_screenshot(state['id'], self.screenshots[product.store_id])
 
     def price_point(self, product, state):
         points = self.all('/v2/inAppPurchases/%s/pricePoints' % state['id'], 8000, **{'filter[territory]': 'USA'})
@@ -606,6 +682,7 @@ def main(argv=None, stores=(GooglePlay, AppStore)):
     parser.add_argument('--app-id', required=True, help='Android package name / iOS bundle id')
     parser.add_argument('--store', choices=('both', 'google', 'apple'), default='both')
     parser.add_argument('--mode', choices=('check', 'apply'), default='check')
+    parser.add_argument('--screenshots', default='', help='folder with <store ID>.png pictures for the App Store review')
     parser.add_argument('--json', help='write the result to this file')
     parser.add_argument('--summary', help='append the result as Markdown to this file')
     args = parser.parse_args(argv)
@@ -615,6 +692,8 @@ def main(argv=None, stores=(GooglePlay, AppStore)):
         args.csv = resolve_csv(args.csv, args.version.strip(), args.version_file, args.version_key)
         if not os.path.isfile(args.csv):
             raise ValueError('%s does not exist' % args.csv)
+        if args.screenshots and not os.path.isdir(args.screenshots):
+            raise ValueError('%s is not a folder' % args.screenshots)
     except (OSError, ValueError) as e:
         parser.error(str(e))
 
@@ -625,7 +704,8 @@ def main(argv=None, stores=(GooglePlay, AppStore)):
             if args.store not in ('both', key):
                 continue
             try:
-                result = sync(store(args.app_id), products, args.mode == 'apply')
+                shots = find_screenshots(args.screenshots, products) if args.screenshots and key == 'apple' else {}
+                result = sync(store(args.app_id), products, args.mode == 'apply', shots)
             except StoreError as e:
                 result = {'status': 'error', 'error': str(e), 'changes': [], 'notes': []}
             report['stores'][store.NAME] = result
