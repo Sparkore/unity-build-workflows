@@ -21,6 +21,7 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 ### Changed
 
 - The Runner dropdown leaves out runners without the `self-hosted` label.
+- IAP sync: a result file that could not be uploaded no longer fails the run; the table is in the run summary.
 
 ## [9.12.0] — 2026-12-29
 

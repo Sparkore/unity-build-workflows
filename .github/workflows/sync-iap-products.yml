@@ -135,6 +135,7 @@ jobs:
 
       - name: Upload result
         if: always()
+        continue-on-error: true   # a full artifact storage must not hide that the products were written
         uses: actions/upload-artifact@v4
         with:
           name: iap-products
