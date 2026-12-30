@@ -102,6 +102,15 @@ Docker Container (Unity build)
 
 Signing and deployment credentials are never inside the Unity container.
 
+### Is the game ready for the stores?
+
+```bash
+python3 scripts/release/check_store_setup.py --root <Unity project> --app-id com.company.game --repo Org/Game
+```
+
+Lists what is missing: app IDs in Player Settings and build profiles, Firebase files, AdMob app IDs, the consent form's link, the Google Play
+licence key, GitHub secrets and variables. It changes nothing. Compare the products with `scripts/iap/sync_iap_products.py --mode check`.
+
 ### Two deployment modes
 
 **`ARTIFACT_STORAGE=firebase`** — direct-to-store (recommended for private repos):

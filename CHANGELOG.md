@@ -18,6 +18,7 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
   project with `ARTIFACT_STORAGE=firebase` could not use the workflow: it only accepted a GitHub artifact.
 - **Release / Android and iOS: `store-environment` and `end-phase`.** All store keys can live in one GitHub Environment, and a run can stop after
   one phase. The app ID and package name may come from that environment's variables. docs/RELEASE_FLOW.md.
+- **`scripts/release/check_store_setup.py`** lists what a Unity game still misses before it can go to the stores.
 - Release / Android and iOS run on `LIGHT_RUNNER_LABELS` too, and their fastlane steps find Ruby on a self-hosted runner.
 
 ### Changed
