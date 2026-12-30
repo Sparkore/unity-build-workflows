@@ -10,6 +10,22 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.16.0] — 2026-12-30
+
+### Added
+
+- **IAP products: `--screenshots <folder>`** uploads the App Store review picture of each product, named `<store ID>.png`, when the product has
+  none or another one. docs/IAP_PRODUCTS.md.
+
+### Changed
+
+- The product sync reads six App Store products at the same time instead of one.
+
+### Fixed
+
+- **A failed Google Play or TestFlight upload fails the build.** It was only a warning, so a release that never reached its store was green on
+  GitHub and on Discord. A store without credentials is still skipped, and delivery to testers still never fails a build.
+
 ## [9.15.0] — 2026-12-30
 
 ### Added

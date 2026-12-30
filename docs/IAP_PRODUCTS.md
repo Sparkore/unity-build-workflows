@@ -9,7 +9,7 @@
 | Caller to copy | `templates/consumer-40-sync-iap-products.yml` |
 | Tests | `tests/test_sync_iap_products.py` (offline, fake stores) |
 
-**Status:** tested offline against fake stores that follow the published API schemas. No run against a real store yet. Start with `check`.
+**Status:** in use: products, prices and review pictures were written to both stores by it. Start with `check`.
 
 ## Set it up
 
@@ -76,7 +76,13 @@ When the CSV is in a folder per data version, write `{version}` in `csv-path`. I
 - `FALSE` takes a product off sale in every country. On the App Store, `TRUE` puts it back on sale in every country.
 - The run fails when a store could not be read, a product was refused, or a difference is left after writing.
 
-Not covered: subscriptions, non-consumables, review screenshots (an App Store product stays at `MISSING_METADATA` until one is added by hand) and sending products to review.
+Not covered: subscriptions, non-consumables and sending products to review.
+
+## Review pictures (App Store)
+
+An App Store product stays at `MISSING_METADATA` until it has a picture of the screen that sells it. Only Apple's reviewers see it. Google Play needs none. Use the size of an iPhone screenshot; 1242 x 2208 was accepted.
+
+Put one file per product, named `<store ID>.png` (or `.jpg`), in a folder and add `--screenshots <folder>` to a local run. A picture is uploaded when the product has none or another one; products without a file are left alone. The workflow does not take pictures: they are made on a machine with Unity, so upload them from there.
 
 ## The result
 
@@ -95,11 +101,14 @@ The run summary has a table per store. The artifact `iap-products` has the same 
 }
 ```
 
-`status` is `same`, `changes`, `applied` or `error` (then `error` may have the reason). `field` is `product`, `text`, `price` or `sale`. To find a run it started, a tool passes its own `request-id`; the template puts it in the run's name.
+`status` is `same`, `changes`, `applied` or `error` (then `error` may have the reason). `field` is `product`, `text`, `price`, `sale` or `screenshot`. To find a run it started, a tool passes its own `request-id`; the template puts it in the run's name.
 
 ## Run it locally
 
 ```bash
 export GOOGLE_PLAY_SERVICE_ACCOUNT_JSON="$(cat key.json)"
 python3 scripts/iap/sync_iap_products.py --store google --app-id com.company.game --csv path/to/IapProduct.csv
+
+# App Store, with review pictures. APP_STORE_CONNECT_KEY_ID and APP_STORE_CONNECT_PRIVATE_KEY are set.
+python3 scripts/iap/sync_iap_products.py --store apple --mode apply --app-id com.company.game --csv path/to/IapProduct.csv --screenshots path/to/pictures
 ```

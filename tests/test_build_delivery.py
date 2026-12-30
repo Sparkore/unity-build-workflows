@@ -380,3 +380,20 @@ def test_firebase_output_and_summary_are_utf8(tmp_path, monkeypatch):
     assert publish_build.main(["--file", str(source), "--key", "key", "--provider", "firebase", "--github-output"]) == 0
     assert output.read_text(encoding="utf-8") == f"download-url={uri}\n"
     assert uri in summary.read_text(encoding="utf-8")
+
+
+def test_a_failed_store_upload_turns_the_build_red():
+    action = yaml.safe_load(DELIVER.read_text(encoding="utf-8"))
+    steps = {s.get("id"): s for s in action["runs"]["steps"]}
+    value = action["outputs"]["store-upload"]["value"]
+    for step in ("play-upload", "testflight-upload"):
+        assert steps[step]["continue-on-error"] is True, "the other delivery steps still run"
+        assert f"steps.{step}.outcome == 'failure'" in value, "outcome, not conclusion: continue-on-error hides that one"
+
+    jobs = yaml.safe_load(BUILD_LANE.read_text(encoding="utf-8"))["jobs"]
+    lane = next(j["steps"] for j in jobs.values() if any(s.get("id") == "publish" for s in j.get("steps", [])))
+    names = [s.get("name") for s in lane]
+    check = lane[names.index("Check the store upload")]
+    assert "always()" in check["if"] and "steps.publish.outputs.store-upload == 'failure'" in check["if"]
+    assert "exit 1" in check["run"] and "continue-on-error" not in check
+    assert names.index("Deliver the build") < names.index("Check the store upload") < names.index("Set job outputs")

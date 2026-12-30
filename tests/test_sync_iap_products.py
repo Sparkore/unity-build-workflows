@@ -94,10 +94,14 @@ class FakeApple:
             return {'data': data[:1], 'links': {'next': iap.AppStore.API + path + '?cursor=2'}}
         if path == '/v1/territories':
             return {'data': [{'id': 'USA'}, {'id': 'VNM'}]}
+        if path.startswith('/v1/inAppPurchaseAppStoreReviewScreenshots/'):
+            return {'data': next(x['shot'] for x in self.iaps.values() if x.get('shot') and path.endswith('/' + x['shot']['id']))}
         kind, id, what = re.fullmatch(r'/v\d/(\w+)/(\w+)/(\w+)', path).groups()
         if kind == 'inAppPurchaseVersions':
             return {'data': next(v for x in self.iaps.values() for v in x['versions'] if v['id'] == id)['texts']}
         item = self.iaps[id]
+        if what == 'appStoreReviewScreenshot':
+            return {'data': item['shot']} if item.get('shot') else None
         if what == 'versions':
             return {'data': item['versions']}
         if what == 'pricePoints':
@@ -133,11 +137,33 @@ class FakeApple:
                 {'territory': links['baseTerritory']['id'], 'point': body['included'][0]['relationships']['inAppPurchasePricePoint']['data']['id']}]
         elif path == '/v1/inAppPurchaseAvailabilities':
             self.iaps[links['inAppPurchase']['id']]['territories'] = links['availableTerritories']
+        elif path == '/v1/inAppPurchaseAppStoreReviewScreenshots':
+            item = self.iaps[links['inAppPurchaseV2']['id']]
+            assert not item.get('shot'), 'a product has one picture'
+            half = data['attributes']['fileSize'] // 2
+            parts = [{'method': 'PUT', 'url': 'https://upload/%d' % i, 'offset': o, 'length': n, 'requestHeaders': []}
+                     for i, (o, n) in enumerate(((0, half), (half, data['attributes']['fileSize'] - half)))]
+            item['shot'] = {'id': id, 'attributes': {'uploadOperations': parts, 'assetDeliveryState': {'state': 'AWAITING_UPLOAD'}}}
+            return {'data': item['shot']}
         else:
             raise AssertionError(path)
         return {'data': {'id': id, 'attributes': {}}}
 
+    refuse_pictures = False
+
+    def delete(self, path, body):
+        for item in self.iaps.values():
+            if item.get('shot') and path.endswith('/' + item['shot']['id']):
+                item['shot'] = None
+        return {}
+
     def patch(self, path, body):
+        for item in self.iaps.values():
+            if item.get('shot') and path.endswith('Screenshots/' + item['shot']['id']):
+                attributes = item['shot']['attributes']
+                attributes['sourceFileChecksum'] = body['data']['attributes']['sourceFileChecksum']
+                attributes['assetDeliveryState'] = {'state': 'FAILED', 'errors': [{'code': 'IMAGE_INCORRECT_DIMENSIONS', 'description': 'wrong size'}]} \
+                    if self.refuse_pictures else {'state': 'COMPLETE'}
         for item in self.iaps.values():
             for version in item['versions']:
                 for text in version['texts']:
@@ -242,6 +268,34 @@ class AppleTests(StoreContract, unittest.TestCase):
         result = self.sync([edit(A, price=Decimal('1.99'))])
         self.assertIn('set by hand', result['changes'][0]['error'])
 
+    def shots(self, content):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        with open(os.path.join(folder, A.store_id + '.png'), 'wb') as f:
+            f.write(content)
+        return iap.find_screenshots(folder, [A])
+
+    def test_a_review_picture_is_uploaded_once_and_replaced_when_it_changes(self):
+        sent = []
+        self.store.upload = lambda operation, content: sent.append(content[operation['offset']:operation['offset'] + operation['length']])
+        first = self.shots(b'picture 1')
+        self.assertEqual('applied', iap.sync(self.store, [A], True, first)['status'])
+        self.assertEqual(b'picture 1', b''.join(sent))
+        self.assertEqual('same', iap.sync(self.store, [A], True, first)['status'])
+
+        changed = iap.sync(self.store, [A], False, self.shots(b'picture 2'))
+        self.assertEqual([('screenshot', 'another picture')], [(c['field'], c['old']) for c in changed['changes']])
+        sent.clear()
+        self.assertEqual('applied', iap.sync(self.store, [A], True, self.shots(b'picture 2'))['status'])
+        self.assertEqual(b'picture 2', b''.join(sent))
+
+    def test_a_picture_apple_refuses_is_an_error(self):
+        self.sync([A])
+        self.store.upload = lambda operation, content: None
+        self.fake.refuse_pictures = True
+        result = iap.sync(self.store, [A], True, self.shots(b'x'))
+        self.assertEqual('error', result['status'])
+        self.assertIn('wrong size', result['changes'][0]['error'])
 
 class CsvTests(unittest.TestCase):
     def read(self, rows, header=None):
