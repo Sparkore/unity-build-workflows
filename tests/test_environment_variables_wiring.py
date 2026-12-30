@@ -32,7 +32,7 @@ def _step(job, step_id):
 def test_select_environment_runs_first_and_exposes_name():
     job = _jobs()["select-environment"]
     assert "needs" not in job
-    assert job["runs-on"] == """${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
+    assert job["runs-on"] == """${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
     assert "environment" not in job, "the selector must not need the answer it computes"
     assert job["outputs"]["name"] == "${{ steps.select.outputs.secrets-environment }}"
 
