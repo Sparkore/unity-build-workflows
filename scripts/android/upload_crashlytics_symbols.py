@@ -25,6 +25,9 @@ Environment:
                                    Crash Symbol Uploader. Read from the env, written
                                    to a temp file, never printed or put on a
                                    command line.
+    FIREBASE_PROJECT_ID            Firebase project of the app, for the console link.
+                                   Default: the service account's own project.
+                                   Set it when the account is of another project.
     FIREBASE_TOOLS_VERSION         firebase-tools version for npx when
                                    `firebase` is not on PATH (default below).
 
@@ -121,10 +124,12 @@ def package_name(artifact):
 
 def crashlytics_url(artifact, creds_json):
     """The app's Crashlytics issues page, or '' when the project or the package is unknown."""
-    try:
-        project = (json.loads(creds_json or "{}") or {}).get("project_id", "")
-    except ValueError:
-        project = ""
+    project = env("FIREBASE_PROJECT_ID")
+    if not project:
+        try:
+            project = (json.loads(creds_json or "{}") or {}).get("project_id", "")
+        except ValueError:
+            project = ""
     package = package_name(artifact)
     if not project or not package:
         return ""

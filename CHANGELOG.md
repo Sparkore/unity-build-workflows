@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.16.1] — 2026-12-30
+
+### Fixed
+
+- **The Crashlytics link of the build message opens the app's own Firebase project.** It used the project of the service account, which is
+  another one when a game ships from a publisher's Firebase. Set the new optional variable `FIREBASE_PROJECT_ID` in that case.
+  docs/ANDROID.md.
+
 ## [9.16.0] — 2026-12-30
 
 ### Added
