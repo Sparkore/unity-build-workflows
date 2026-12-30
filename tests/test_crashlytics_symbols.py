@@ -177,6 +177,7 @@ def test_upload_step_runs_after_delivery_and_never_fails_the_build():
     assert "inputs.crashlytics-symbols" in step["if"] and "inputs.platform == 'Android'" in step["if"]
     assert step["env"]["FIREBASE_SERVICE_ACCOUNT_JSON"] == "${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}"
     assert step["env"]["FIREBASE_APP_ID"] == "${{ vars.FIREBASE_APP_ID_ANDROID }}"
+    assert step["env"]["FIREBASE_PROJECT_ID"] == "${{ vars.FIREBASE_PROJECT_ID }}"
     assert "upload_crashlytics_symbols.py" in step["run"]
 
 
@@ -193,6 +194,19 @@ def test_the_console_link_needs_a_project_and_a_package(tmp_path, monkeypatch):
     assert ucs.crashlytics_url(aab, "not json") == ""
     monkeypatch.delenv("ANDROID_PACKAGE_NAME")
     assert ucs.crashlytics_url(aab, creds) == ""
+
+
+def test_the_console_link_opens_the_project_of_the_app_not_of_the_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANDROID_PACKAGE_NAME", "com.example.game")
+    monkeypatch.setenv("FIREBASE_PROJECT_ID", "publisher-app")
+    aab = tmp_path / "Game.aab"
+    aab.write_bytes(b"aab")
+    link = "https://console.firebase.google.com/project/publisher-app/crashlytics/app/android:com.example.game/issues"
+    assert ucs.crashlytics_url(aab, '{"project_id": "ci-account"}') == link
+    assert ucs.crashlytics_url(aab, "") == link
+    # An unset GitHub variable reaches the step as an empty string.
+    monkeypatch.setenv("FIREBASE_PROJECT_ID", "")
+    assert "/project/ci-account/" in ucs.crashlytics_url(aab, '{"project_id": "ci-account"}')
 
 
 def test_an_apk_names_its_own_package(tmp_path, monkeypatch):
