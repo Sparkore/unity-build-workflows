@@ -17,6 +17,10 @@ inputs:
     description: Rollout fraction 0.0-1.0 (default 1.0 = full rollout)
     required: false
     default: '1.0'
+  version-code:
+    description: versionCode to promote. Empty = the completed release of the source track.
+    required: false
+    default: ''
   service-account-json:
     description: Google Play service account JSON (prefer passing via env)
     required: true
@@ -34,10 +38,8 @@ runs:
   using: composite
   steps:
     - name: Setup Fastlane
-      uses: ruby/setup-ruby@v1
+      uses: ./.toolkit/.github/actions/setup-fastlane
       with:
-        ruby-version: '3.2'
-        bundler-cache: true
         working-directory: ${{ inputs.toolkit-path }}
 
     - name: Promote track
@@ -51,5 +53,6 @@ runs:
           package_name:"${{ inputs.package-name }}" \
           from_track:"${{ inputs.from-track }}" \
           to_track:"${{ inputs.to-track }}" \
+          version_code:"${{ inputs.version-code }}" \
           rollout_fraction:"${{ inputs.rollout-fraction }}"
         echo "promotion-status=success" >> "${GITHUB_OUTPUT}"

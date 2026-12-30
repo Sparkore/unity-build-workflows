@@ -140,6 +140,7 @@ platform :android do
       package_name:          options[:package_name],
       track:                 options[:from_track],
       track_promote_to:      options[:to_track],
+      version_code:          options[:version_code].to_s.empty? ? nil : options[:version_code].to_i,
       rollout:               (options[:rollout_fraction] || "1.0").to_s,
       json_key_data:         ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"],
       skip_upload_apk:       true,

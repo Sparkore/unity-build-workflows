@@ -10,6 +10,20 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.15.0] — 2026-12-30
+
+### Added
+
+- **Release / Android: `binary-source: google-play`** promotes a build that is already on a testing track, picked by `build-number`. Before, a
+  project with `ARTIFACT_STORAGE=firebase` could not use the workflow: it only accepted a GitHub artifact.
+- **Release / Android and iOS: `store-environment` and `end-phase`.** All store keys can live in one GitHub Environment, and a run can stop after
+  one phase. The app ID and package name may come from that environment's variables. docs/RELEASE_FLOW.md.
+- Release / Android and iOS run on `LIGHT_RUNNER_LABELS` too, and their fastlane steps find Ruby on a self-hosted runner.
+
+### Changed
+
+- Release notes that could not be uploaded no longer fail a release.
+
 ## [9.14.0] — 2026-12-30
 
 ### Added
