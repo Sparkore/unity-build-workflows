@@ -20,7 +20,7 @@
    |---|---|
    | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Google Play. The account may view financial data and manage store presence |
    | `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` | App Store. The key's role is App Manager or Admin |
-   | `APP_STORE_CONNECT_ISSUER_ID` | Team keys only. Leave it unset for an individual key |
+   | `APP_STORE_CONNECT_ISSUER_ID` | Team keys only. For an individual key leave it unset, or set `individual` when the repository has a team key |
 
 3. The app must exist on both stores. Google Play needs a payments profile and one uploaded build with the billing library. The App Store needs the Paid Apps agreement.
 4. Give the `production` environment required reviewers: `apply` runs in it, so each write then waits for an approval. Without reviewers, whoever may start the workflow may write to the stores.

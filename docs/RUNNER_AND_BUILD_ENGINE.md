@@ -21,6 +21,24 @@ Picking a runner doesn't dictate a build engine, and vice versa — you choose
 both, and the resolver combines them into one of three supported **execution
 strategies** (a fourth combination is invalid and rejected up front).
 
+## Jobs without Unity
+
+Config, checks, reports, content publishing and the IAP sync run on `ubuntu-latest`, also when every build is self-hosted. If GitHub does not start them (failed payment, spending limit), the whole run fails. The repository variable `LIGHT_RUNNER_LABELS` moves them to your own runner; delete it to go back:
+
+```bash
+gh variable set LIGHT_RUNNER_LABELS --body '["ci-light"]'
+```
+
+GitHub gives no way to fall back by itself: `runs-on` is fixed before a job starts, and a refused job has already failed the run.
+
+Use a **runner of its own**, not one that builds:
+
+- These jobs do a clean checkout. In the workspace of a Unity runner that deletes `Library/`.
+- They need Bash 4.4+, Python 3.10+ with PyYAML, GNU awk, sed and grep, `jq` and `gh` in front on the runner's `PATH`. macOS has none of the first five.
+- Register it with `--no-default-labels --labels ci-light`, so that no Unity job lands on it. The runner dropdown leaves it out.
+
+The store promotion workflows (Release / Android, Release / iOS) still use GitHub's runners.
+
 ## The three execution strategies
 
 ### 1. `github-hosted` + `docker` (`github-docker`) — default

@@ -10,6 +10,18 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.13.0] — 2026-12-30
+
+### Added
+
+- **Variable `LIGHT_RUNNER_LABELS`:** the jobs without Unity (config, checks, reports, content publishing, IAP sync) run on your own runner, for
+  when GitHub-hosted ones are not available. Unset, nothing changes. docs/RUNNER_AND_BUILD_ENGINE.md, "Jobs without Unity".
+- **`APP_STORE_CONNECT_ISSUER_ID` accepts `individual`,** for an environment with an individual key in a repository with a team key.
+
+### Changed
+
+- The Runner dropdown leaves out runners without the `self-hosted` label.
+
 ## [9.12.0] — 2026-12-29
 
 ### Added

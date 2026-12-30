@@ -44,7 +44,7 @@ on:
 jobs:
   serve:
     name: Serve in ${{ inputs.env }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     permissions:
       contents: read

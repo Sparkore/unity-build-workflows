@@ -85,8 +85,8 @@ permissions:
 jobs:
   sync:
     name: ${{ inputs.mode }} ${{ inputs.store }}
-    # Always a clean GitHub machine: no Unity is needed, and the store keys stay off the shared build machines.
-    runs-on: ubuntu-latest
+    # A clean GitHub machine: no Unity is needed. With LIGHT_RUNNER_LABELS the store keys reach that runner.
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 20
     environment: ${{ inputs.mode == 'apply' && inputs.apply-environment || '' }}
     # Two runs must not write at the same time, and a run that writes is never cut short.

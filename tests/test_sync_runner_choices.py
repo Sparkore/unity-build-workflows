@@ -113,3 +113,17 @@ def test_reusable_workflow_wiring():
     assert "sync_runner_choices.py" in run
     commit = next(s for s in steps if s.get("name") == "Commit")
     assert commit["if"] == "${{ steps.sync.outputs.changed == 'true' }}"
+
+
+def test_a_runner_for_light_jobs_only_is_not_offered(tmp_path):
+    light = {"name": "Mac-light", "os": "macOS", "status": "online", "busy": False, "labels": [{"name": "ci-light"}]}
+    _, text = sync(tmp_path, [light])
+    assert "Mac-light" not in text
+
+
+def test_jobs_without_unity_follow_the_light_runner_variable():
+    expected = """${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}"""
+    for name in ("unity-pipeline", "content-plan", "publish-content", "serve-content", "sync-iap-products", "sync-runner-choices"):
+        jobs = yaml.safe_load((REPO_ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8"))["jobs"]
+        found = {job: spec["runs-on"] for job, spec in jobs.items() if "runs-on" in spec}
+        assert found and set(found.values()) == {expected}, (name, found)

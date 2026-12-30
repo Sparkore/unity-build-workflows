@@ -45,7 +45,8 @@ def choices(runners):
     sets = {}
     for r in runners:
         name = str(r.get("name", "")).strip()
-        if not name:
+        # A runner without the default labels only serves LIGHT_RUNNER_LABELS; it cannot build.
+        if not name or "self-hosted" not in label_names(r):
             continue
         sets[name] = set(label_names(r))
         entries.append(r)

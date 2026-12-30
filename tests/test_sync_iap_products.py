@@ -343,7 +343,7 @@ class TokenTests(unittest.TestCase):
 
     def test_team_and_individual_app_store_keys(self):
         key = subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256'], capture_output=True, check=True).stdout.decode()
-        for issuer, expected in (('issuer-1', {'iss': 'issuer-1'}), ('', {'sub': 'user'})):
+        for issuer, expected in (('issuer-1', {'iss': 'issuer-1'}), ('', {'sub': 'user'}), ('individual', {'sub': 'user'})):
             values = {'APP_STORE_CONNECT_KEY_ID': 'k', 'APP_STORE_CONNECT_PRIVATE_KEY': key, 'APP_STORE_CONNECT_ISSUER_ID': issuer}
             with mock.patch.dict(os.environ, values):
                 body = iap.AppStore.sign_in().split('.')[1]

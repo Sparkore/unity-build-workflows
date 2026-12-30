@@ -59,7 +59,7 @@ permissions:
 jobs:
   sync:
     name: Sync runner choices
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout workflows
         uses: actions/checkout@v4

@@ -233,7 +233,9 @@ platform :ios do
     # An unset GitHub secret arrives as "", which Ruby treats as present, so
     # blank means individual.
     issuer = ENV["APP_STORE_CONNECT_ISSUER_ID"].to_s.strip
-    issuer = nil if issuer.empty?
+    # "individual" does the same in an environment whose repository has a team
+    # key: an environment secret cannot be empty, only hold another value.
+    issuer = nil if issuer.empty? || issuer.casecmp?("individual")
     UI.message(issuer ? "App Store Connect API: team key" : "App Store Connect API: individual key (no issuer ID)")
     app_store_connect_api_key(
       key_id:             ENV["APP_STORE_CONNECT_KEY_ID"],

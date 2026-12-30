@@ -42,7 +42,7 @@ def test_every_store_lane_goes_through_the_key_lane():
 
 @pytest.mark.skipif(shutil.which("ruby") is None, reason="ruby not installed")
 @pytest.mark.parametrize("value, expected", [
-    ("", "nil"), ("  ", "nil"), (None, "nil"),
+    ("", "nil"), ("  ", "nil"), (None, "nil"), ("individual", "nil"),
     ("69a6de8f-1234-47e3-e053-5b8c7c11a4d1", '"69a6de8f-1234-47e3-e053-5b8c7c11a4d1"'),
 ])
 def test_the_normalization_in_ruby(value, expected):
