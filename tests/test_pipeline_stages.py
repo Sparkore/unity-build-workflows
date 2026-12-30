@@ -759,13 +759,14 @@ def test_release_pipeline_downloads_across_runs(key, spec):
     path, _ = spec
     workflow = load(path)
     inputs = triggers(workflow)["workflow_call"]["inputs"]
-    if key == "ios":
-        # iOS can also promote a build already on App Store Connect
-        # (binary-source: app-store-connect), which has no run to download
-        # from. The github source is the default and checks the input itself
-        # (pipeline-ios-release.yml "Check inputs"); tests/test_ios_release_asc_source.py
-        # pins that.
+    if key in ("ios", "android"):
+        # Both can also promote a build that is already on the store
+        # (binary-source: app-store-connect / google-play), which has no run to
+        # download from. The github source is the default and checks the input
+        # itself ("Check inputs").
         assert inputs["binary-source"]["default"] == "github"
+        check = next(s for s in workflow["jobs"]["verify-artifact"]["steps"] if s.get("name") == "Check inputs")
+        assert "SOURCE_RUN_ID" in check["run"] and "exit 1" in check["run"]
     else:
         assert inputs["source-run-id"]["required"] is True, (
             f"{path.name}: source-run-id is optional, so a promotion can silently "

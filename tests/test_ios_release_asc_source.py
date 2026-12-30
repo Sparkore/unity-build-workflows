@@ -83,7 +83,7 @@ def test_the_verify_job_looks_the_build_up_by_version_and_number():
     assert verify["with"]["mode"] == "verify"
     assert verify["with"]["version-string"] == "${{ inputs.version-string }}"
     assert verify["with"]["build-number"] == "${{ inputs.build-number }}"
-    assert verify["with"]["app-id"] == "${{ inputs.app-id }}"
+    assert verify["with"]["app-id"] == "${{ inputs.app-id || vars.IOS_APP_ID }}"
 
 
 def test_every_downstream_job_accepts_either_verification():
@@ -99,8 +99,8 @@ def test_every_downstream_job_accepts_either_verification():
 
 def test_phase_gating_is_identical_for_both_sources():
     jobs = _jobs()
-    assert jobs["internal-testing"]["environment"] == "internal-testing"
-    assert jobs["external-testing"]["environment"] == "external-testing"
+    assert jobs["internal-testing"]["environment"] == "${{ inputs.store-environment || 'internal-testing' }}"
+    assert jobs["external-testing"]["environment"] == "${{ inputs.store-environment || 'external-testing' }}"
     assert jobs["production-release"]["environment"] == "production"
     for job_id, phase in [("internal-testing", "internal"), ("external-testing", "external"),
                           ("production-release", "production")]:

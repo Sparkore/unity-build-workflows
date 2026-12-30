@@ -52,7 +52,7 @@ Use a **runner of its own**, not one that builds:
   `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env` to a script that empties `$GITHUB_WORKSPACE`.
 - Register it with `--no-default-labels --labels ci-light`, so that no Unity job lands on it. The runner dropdown leaves it out.
 
-The store promotion workflows (Release / Android, Release / iOS) still use GitHub's runners.
+Release / Android and Release / iOS follow the same setting. Only the IPA upload of Release / iOS with `binary-source: github` still needs `macos-latest`.
 
 ## The three execution strategies
 

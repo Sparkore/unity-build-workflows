@@ -102,6 +102,15 @@ Docker Container (Unity build)
 
 Signing and deployment credentials are never inside the Unity container.
 
+### Is the game ready for the stores?
+
+```bash
+python3 scripts/release/check_store_setup.py --root <Unity project> --app-id com.company.game --repo Org/Game
+```
+
+Lists what is missing: app IDs in Player Settings and build profiles, Firebase files, AdMob app IDs, the consent form's link, the Google Play
+licence key, GitHub secrets and variables. It changes nothing. Compare the products with `scripts/iap/sync_iap_products.py --mode check`.
+
 ### Two deployment modes
 
 **`ARTIFACT_STORAGE=firebase`** — direct-to-store (recommended for private repos):
@@ -110,9 +119,20 @@ Signing and deployment credentials are never inside the Unity container.
 Build → Fastlane firebase_distribute (tester) → Fastlane supply/pilot (store)
 ```
 
-All in one job. No GitHub artifact storage cost. For iOS the later phases (external TestFlight,
-App Store review) still run through Release / iOS with `binary-source: app-store-connect`, which
-acts on the build already on App Store Connect — see [IOS_RELEASE.md](IOS_RELEASE.md#binary-source-github-artifact-or-app-store-connect-build).
+All in one job. No GitHub artifact storage cost. The later phases act on the build that is already on the store:
+
+| Workflow | Source | Picks the build by |
+|---|---|---|
+| Release / iOS | `binary-source: app-store-connect` | `version-string` + `build-number`, see [IOS_RELEASE.md](IOS_RELEASE.md#binary-source-github-artifact-or-app-store-connect-build) |
+| Release / Android | `binary-source: google-play` | `build-number` (the versionCode); production starts from the testing track that holds it |
+
+Three inputs of both workflows matter here:
+
+- `store-environment: production`: every store job reads its keys, `IOS_APP_ID` and `ANDROID_PACKAGE_NAME` from that one GitHub
+  Environment. Without it the testing phases use `internal-testing` and `external-testing`.
+- `end-phase`: a run goes on to the next phase by itself when the environments have no reviewers. Set `end-phase` equal to
+  `start-phase` to run one phase only.
+- `dry-run: true`: only checks that the build is on the store.
 
 **`ARTIFACT_STORAGE=github`** — promote-based (default):
 

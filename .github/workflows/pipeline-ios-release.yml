@@ -21,6 +21,23 @@ name: Pipeline iOS Release
 on:
   workflow_call:
     inputs:
+      light-runner-labels:
+        description: Runner of these jobs, a JSON array. Empty = variable LIGHT_RUNNER_LABELS, else ubuntu-latest. See pick-light-runner.yml.
+        type: string
+        required: false
+        default: ''
+      store-environment:
+        description: >-
+          GitHub Environment whose secrets and variables every store job uses, e.g. `production` when the store keys live
+          there. Empty = internal-testing, external-testing and production, one per phase.
+        type: string
+        required: false
+        default: ''
+      end-phase:
+        description: Last phase to run (internal/external/production). Set it equal to start-phase to run one phase only.
+        type: string
+        required: false
+        default: production
       toolkit-repo:
         description: >-
           Toolkit repository checked out to .toolkit/ for this workflow's own
@@ -42,9 +59,10 @@ on:
         required: true
       # ── Release inputs ──
       app-id:
-        description: App Store Connect app ID
+        description: App Store Connect app ID. Empty = variable IOS_APP_ID of the job's environment.
         type: string
-        required: true
+        required: false
+        default: ''
       version-string:
         description: App Store version string (e.g., 1.2.3)
         type: string
@@ -166,7 +184,7 @@ jobs:
   verify-artifact:
     name: iOS / Verify Release Identity
     if: inputs.binary-source != 'app-store-connect'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -225,7 +243,8 @@ jobs:
   verify-asc-build:
     name: iOS / Verify App Store Connect Build
     if: inputs.binary-source == 'app-store-connect'
-    runs-on: ubuntu-latest
+    environment: ${{ inputs.store-environment }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -238,7 +257,7 @@ jobs:
         uses: ./.toolkit/.github/actions/ios-asc-existing-build
         with:
           mode: verify
-          app-id: ${{ inputs.app-id }}
+          app-id: ${{ inputs.app-id || vars.IOS_APP_ID }}
           version-string: ${{ inputs.version-string }}
           build-number: ${{ inputs.build-number }}
           asc-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -278,7 +297,7 @@ jobs:
       !cancelled() &&
       needs.verify-artifact.result == 'success' &&
       inputs.start-phase == 'validate'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -332,7 +351,7 @@ jobs:
       !cancelled() &&
       (needs.verify-artifact.result == 'success' || needs.verify-asc-build.result == 'success') &&
       true
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       # Release notes come from the CALLER's git history, so the caller repo is
       # the workspace checkout; the toolkit only supplies the action.
@@ -340,6 +359,8 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
 
       - name: Checkout toolkit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -356,6 +377,7 @@ jobs:
           output-path: release-notes.txt
 
       - name: Upload notes
+        continue-on-error: true
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882  # v4.4.3
         with:
           name: ios-release-notes
@@ -385,8 +407,8 @@ jobs:
       (inputs.start-phase == 'validate' || inputs.start-phase == 'internal')
     # The TestFlight upload needs macOS; an app-store-connect promotion uploads
     # nothing and only talks to the API.
-    runs-on: ${{ inputs.binary-source == 'app-store-connect' && 'ubuntu-latest' || 'macos-latest' }}
-    environment: internal-testing
+    runs-on: ${{ fromJSON(inputs.binary-source == 'app-store-connect' && (inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') || '["macos-latest"]') }}
+    environment: ${{ inputs.store-environment || 'internal-testing' }}
     outputs:
       build-number: ${{ steps.ipa.outputs.build-number || inputs.build-number }}
     steps:
@@ -405,7 +427,7 @@ jobs:
         uses: ./.toolkit/.github/actions/ios-asc-existing-build
         with:
           mode: verify
-          app-id: ${{ inputs.app-id }}
+          app-id: ${{ inputs.app-id || vars.IOS_APP_ID }}
           version-string: ${{ inputs.version-string }}
           build-number: ${{ inputs.build-number }}
           asc-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -457,7 +479,7 @@ jobs:
           app-store-connect-issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           app-store-connect-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
           wait-for-processing: 'true'
-          app-id: ${{ inputs.app-id }}
+          app-id: ${{ inputs.app-id || vars.IOS_APP_ID }}
 
       - name: Summary
         if: inputs.binary-source != 'app-store-connect'
@@ -496,13 +518,13 @@ jobs:
     if: |
       !cancelled() &&
       (needs.verify-artifact.result == 'success' || needs.verify-asc-build.result == 'success') &&
-      !inputs.dry-run &&
+      !inputs.dry-run && inputs.end-phase != 'internal' &&
       (
         needs.internal-testing.result == 'success' ||
         inputs.start-phase == 'external'
       )
-    runs-on: ubuntu-latest
-    environment: external-testing
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    environment: ${{ inputs.store-environment || 'external-testing' }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -543,7 +565,7 @@ jobs:
         uses: ./.toolkit/.github/actions/ios-asc-existing-build
         with:
           mode: distribute
-          app-id: ${{ inputs.app-id }}
+          app-id: ${{ inputs.app-id || vars.IOS_APP_ID }}
           version-string: ${{ inputs.version-string }}
           build-number: ${{ inputs.build-number }}
           groups: ${{ inputs.testflight-groups }}
@@ -581,12 +603,12 @@ jobs:
     if: |
       !cancelled() &&
       (needs.verify-artifact.result == 'success' || needs.verify-asc-build.result == 'success') &&
-      !inputs.dry-run &&
+      !inputs.dry-run && inputs.end-phase == 'production' &&
       (
         needs.external-testing.result == 'success' ||
         inputs.start-phase == 'production'
       )
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     environment: production
     steps:
       - name: Checkout toolkit
@@ -654,7 +676,7 @@ jobs:
         uses: ./.toolkit/.github/actions/ios-asc-existing-build
         with:
           mode: verify
-          app-id: ${{ inputs.app-id }}
+          app-id: ${{ inputs.app-id || vars.IOS_APP_ID }}
           version-string: ${{ inputs.version-string }}
           build-number: ${{ inputs.build-number }}
           asc-key-id: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -707,7 +729,7 @@ jobs:
     name: iOS / Report & Notify
     needs: [verify-artifact, verify-asc-build, validate-ipa, release-notes, internal-testing, external-testing, production-release]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout toolkit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2

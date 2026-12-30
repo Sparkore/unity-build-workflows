@@ -54,10 +54,8 @@ runs:
   using: composite
   steps:
     - name: Setup Fastlane
-      uses: ruby/setup-ruby@v1
+      uses: ./.toolkit/.github/actions/setup-fastlane
       with:
-        ruby-version: '3.2'
-        bundler-cache: true
         working-directory: ${{ inputs.toolkit-path }}
 
     - name: Run lane
