@@ -109,7 +109,7 @@ python3 scripts/release/check_store_setup.py --root <Unity project> --app-id com
 ```
 
 Lists what is missing: app IDs in Player Settings and build profiles, Firebase files, AdMob app IDs, the consent form's link, the Google Play
-licence key, GitHub secrets and variables. It changes nothing. Compare the products with `scripts/iap/sync_iap_products.py --mode check`.
+licence key, the settings behind Google Play's optimisation warnings, GitHub secrets and variables. It changes nothing. Compare the products with `scripts/iap/sync_iap_products.py --mode check`.
 
 ### Two deployment modes
 

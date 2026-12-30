@@ -123,6 +123,89 @@ is a warning, and the job summary says `Crashlytics symbols: not uploaded` with 
 
 ---
 
+## Google Play quality
+
+The Play Console warns about a bundle that is not optimised, and may show the game less often
+([thresholds](https://developer.android.com/google/play/vitals/code-optimization): 25% each, for games with 50 MB of DEX code or more).
+Every AAB build checks its own bundle with `scripts/android/check_play_quality.py`: a gap is a warning in the
+job summary and never fails the build. `scripts/release/check_store_setup.py` reads the same settings from the
+project, without a build. To check a bundle by hand:
+
+```bash
+python3 scripts/android/check_play_quality.py --artifact Game.aab
+```
+
+Players download none of the added metadata: symbols and the R8 mapping make only the uploaded file bigger.
+
+| Gap | Fix in the Unity project |
+|---|---|
+| Native debug symbols | Release build profile: Debug Symbols `Public`, format with **zip** (Crashlytics) and **App Bundle** (Play Console): `m_DebugSymbolLevel: 2`, `m_DebugSymbolFormat: 7` |
+| R8 is off | Minify > Release in the release profile **and in the one testers get**, or nobody tests the code that ships. Add the rules below first |
+| R8 is on, but under 25% | A plugin's rule keeps too much. Look for `-keep class com.google.android.gms.internal.** { *; }` and other wide rules in `proguard.txt` of each `.aar`; known: the MAX Vungle adapter |
+| Density splits | `launcherTemplate.gradle`: `density { enableSplit true }`. Unity writes `false` |
+
+**launcherTemplate.gradle.** Copy it from the project's **own** Unity version
+(`PlaybackEngines/AndroidPlayer/Tools/GradleTemplates/`) to `Assets/Plugins/Android/`, never from another game: it changes
+with Unity. Unity uses it because the file exists. Then make two changes, and repeat them after a Unity upgrade:
+
+```groovy
+release {
+    minifyEnabled **MINIFY_RELEASE**
+    optimization {
+        keepRules {
+            // Only with the MAX Vungle adapter: one of its rules keeps all of com.google.android.gms.internal.
+            ignoreFrom 'com.applovin.mediation:vungle-adapter'
+        }
+    }
+```
+
+```groovy
+density {
+    enableSplit true
+}
+```
+
+**proguard-user.txt.** R8 cannot see Java that C# calls by name (`AndroidJavaClass`, `AndroidJavaObject`,
+`AndroidJavaProxy`), so it renames or removes it, and the feature fails only on a phone. Most SDKs ship their own rules.
+These do not, or not completely; take the blocks of the plugins the game has to `Assets/Plugins/Android/proguard-user.txt`:
+
+```proguard
+# Readable line numbers in Java stack traces.
+-keepattributes SourceFile,LineNumberTable
+
+# Google Play Games plugin (its own games.txt misses gamessignin and playergameevent).
+-keep class com.google.games.bridge.** { *; }
+-keep class com.google.android.gms.games.** { *; }
+-keep class com.google.android.gms.nearby.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+-keep class com.google.android.gms.common.api.** { *; }
+-keep class com.google.android.gms.common.ConnectionResult { *; }
+-keep class com.google.android.gms.common.GooglePlayServicesUtil { *; }
+-keep class com.google.android.gms.common.data.DataBufferUtils { *; }
+
+# Unity IAP.
+-keep class com.android.billingclient.api.** { *; }
+
+# Advertising ID.
+-keep class com.google.android.gms.ads.identifier.** { *; }
+
+# The other rules of the MAX Vungle adapter, needed once ignoreFrom is set.
+-keepattributes Signature,*Annotation*
+-keep class com.vungle.ads.** { *; }
+-keep class * implements com.google.gson.TypeAdapterFactory
+-keep class * implements com.google.gson.JsonSerializer
+-keep class * implements com.google.gson.JsonDeserializer
+-dontwarn com.moat.**
+-dontwarn okio.**
+-dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
+```
+
+After turning R8 on, play on a real phone: sign-in, cloud save, a purchase, an ad of each network, vibration.
+Crashlytics then shows Java frames with short names; the Play Console shows the real ones. First used with Unity 6000.7,
+Android Gradle plugin 9.1.1 and Vungle adapter 7.x; an older plugin may not know `ignoreFrom`.
+
+---
+
 ## Local Android Build
 
 ```bash
