@@ -16,11 +16,8 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 - **The names of the failed tests** are in the log of the tests job and on the run page. They were only in the artifact, which is missing when
   the storage quota is full.
-
-### Changed
-
-- **Tests on a Windows runner run with a graphics device**, so tests that draw no longer fail there. `UNITY_TEST_GRAPHICS=0` in the runner's
-  environment brings `-nographics` back. Linux and macOS are unchanged.
+- **`TEST_GRAPHICS_ENABLED=true`** (repository variable) runs the tests of a self-hosted runner with a graphics device, for tests that draw. Off by
+  default: a test that opens an editor window crashes Unity in a runner service. docs/REPOSITORY_VARIABLES.md.
 
 ## [9.18.0] — 2026-12-30
 

@@ -182,6 +182,7 @@ the cases above rather than as a default.
 | `TEST_EDITMODE_ENABLED` | `true` | all test runs | Toggles EditMode suite. |
 | `TEST_PLAYMODE_ENABLED` | `true` | all test runs | Toggles PlayMode suite. |
 | `TEST_FAIL_FAST` | `false` | all test runs | Stop on first failure instead of running the full suite. |
+| `TEST_GRAPHICS_ENABLED` | `false` | tests on a self-hosted Windows or macOS runner | Runs the tests with a graphics device (no `-nographics`), for tests that draw. A runner service has no desktop: a test that opens an editor window there crashes Unity, so such tests must skip themselves in session 0. |
 
 Values must be exactly `true` or `false`; anything else fails the workflow.
 

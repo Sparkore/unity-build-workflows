@@ -153,15 +153,11 @@ if [ -n "${TEST_MODE}" ]; then
     OUT_ARG="${OUT}"
     if command -v cygpath >/dev/null 2>&1; then OUT_ARG="$(cygpath -m "${OUT}")"; fi
     # No -quit: -runTests exits by itself once the run is done.
-    # Windows keeps its graphics device: without one, every test that draws
-    # fails. The other hosts may have no display. UNITY_TEST_GRAPHICS=0 turns
-    # it off, =1 turns it on for them.
+    # UNITY_TEST_GRAPHICS=true keeps the graphics device, for tests that draw.
+    # Off by default: a runner service has no desktop, and a test that opens an
+    # editor window there crashes Unity.
     NO_GRAPHICS=(-nographics)
-    case "${UNITY_TEST_GRAPHICS:-}" in
-      1) NO_GRAPHICS=() ;;
-      0) ;;
-      *) if [ "${HOST_OS}" = windows ]; then NO_GRAPHICS=(); fi ;;
-    esac
+    if [ "${UNITY_TEST_GRAPHICS:-}" = "true" ]; then NO_GRAPHICS=(); fi
     TEST_ARGS=(-batchmode ${NO_GRAPHICS[@]+"${NO_GRAPHICS[@]}"} -projectPath "${PROJECT}" -runTests
                -testPlatform "${MODE}" -testResults "${OUT_ARG}/results.xml" -logFile "${OUT_ARG}/Editor.log")
     if [ "${DRY_RUN}" -eq 1 ]; then

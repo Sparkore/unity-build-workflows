@@ -508,6 +508,7 @@ jobs:
           TEST_MODE:     ${{ inputs.test-mode }}
           PROJECT_PATH:  ${{ inputs.project-path }}
           UNITY_EDITOR:  ${{ steps.unity-preflight.outputs.unity_editor }}
+          UNITY_TEST_GRAPHICS: ${{ vars.TEST_GRAPHICS_ENABLED }}
         run: |
           bash .toolkit/scripts/build/run_unity_player.sh --tests "${TEST_MODE}" \
             --project "${PROJECT_PATH}" --editor "${UNITY_EDITOR}" --results-dir test-results

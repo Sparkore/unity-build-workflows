@@ -293,9 +293,9 @@ Build step shell selection:
 `scripts/build/run_unity_player.sh` is the one Unity command line of every
 native lane (Windows, macOS, the Addressables pre-step, and the Windows docker
 container): target mapping, build method, `BUILD_OUTPUT_DIR`, the AAB flag.
-The tests job runs the same script with `--tests EditMode|PlayMode|All`; on
-Windows it keeps the graphics device, so tests that draw work
-(`UNITY_TEST_GRAPHICS=0` in the runner's environment turns it off). The Windows
+The tests job runs the same script with `--tests EditMode|PlayMode|All`; it
+passes `-nographics` unless the repository variable `TEST_GRAPHICS_ENABLED` is
+`true` (docs/REPOSITORY_VARIABLES.md). The Windows
 docker lane's container runs
 `scripts/build/docker_windows_container.sh` (Unity serial activation, then
 the build). The job's first step puts Git Bash ahead of the WSL launcher on

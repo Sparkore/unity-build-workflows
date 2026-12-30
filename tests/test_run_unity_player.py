@@ -168,15 +168,13 @@ def test_all_runs_editmode_then_playmode_and_never_fails_the_step(test_editor, t
     assert (tmp_path / "res" / "PlayMode").is_dir()
 
 
-@pytest.mark.parametrize("host,env,graphics", [
-    ("windows", {}, True), ("linux", {}, False), ("darwin", {}, False),
-    ("windows", {"UNITY_TEST_GRAPHICS": "0"}, False), ("linux", {"UNITY_TEST_GRAPHICS": "1"}, True)])
-def test_tests_keep_the_graphics_device_on_windows(test_editor, tmp_path, host, env, graphics):
-    """Tests that draw failed on the Windows runner under -nographics."""
+@pytest.mark.parametrize("value,graphics", [("", False), ("false", False), ("true", True)])
+def test_tests_keep_the_graphics_device_only_when_asked(test_editor, tmp_path, value, graphics):
+    """Tests that draw fail under -nographics, but a window crashes Unity in a service."""
     fake, calls = test_editor
-    subprocess.run(["bash", str(SCRIPT), "--tests", "EditMode", "--project", "p", "--host-os", host,
-                    "--editor", str(fake)], capture_output=True, text=True, cwd=tmp_path, check=True,
-                   env=dict(os.environ, UNITY_FAST_CORES="0", **env))
+    subprocess.run(["bash", str(SCRIPT), "--tests", "EditMode", "--project", "p", "--editor", str(fake)],
+                   capture_output=True, text=True, cwd=tmp_path, check=True,
+                   env=dict(os.environ, UNITY_TEST_GRAPHICS=value))
     assert ("-nographics" not in calls.read_text()) is graphics
 
 
