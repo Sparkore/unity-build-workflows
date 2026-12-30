@@ -508,6 +508,7 @@ jobs:
           TEST_MODE:     ${{ inputs.test-mode }}
           PROJECT_PATH:  ${{ inputs.project-path }}
           UNITY_EDITOR:  ${{ steps.unity-preflight.outputs.unity_editor }}
+          UNITY_TEST_GRAPHICS: ${{ vars.TEST_GRAPHICS_ENABLED }}
         run: |
           bash .toolkit/scripts/build/run_unity_player.sh --tests "${TEST_MODE}" \
             --project "${PROJECT_PATH}" --editor "${UNITY_EDITOR}" --results-dir test-results
@@ -539,6 +540,12 @@ jobs:
               passed=$((passed + p))
               failed=$((failed + fl))
               echo "${f}: passed=${p} failed=${fl}"
+              # The names, here and on the run page: the artifact may be missing.
+              if [ "${fl}" -gt 0 ]; then
+                names=$(bash .toolkit/scripts/build/list_failed_tests.sh "${f}" || true)
+                echo "Failed tests:"; echo "${names}"
+                { echo "### ${fl} failed tests"; echo '```'; echo "${names}"; echo '```'; } >> "${GITHUB_STEP_SUMMARY}"
+              fi
             done <<< "${files}"
           fi
           {

@@ -153,7 +153,12 @@ if [ -n "${TEST_MODE}" ]; then
     OUT_ARG="${OUT}"
     if command -v cygpath >/dev/null 2>&1; then OUT_ARG="$(cygpath -m "${OUT}")"; fi
     # No -quit: -runTests exits by itself once the run is done.
-    TEST_ARGS=(-batchmode -nographics -projectPath "${PROJECT}" -runTests
+    # UNITY_TEST_GRAPHICS=true keeps the graphics device, for tests that draw.
+    # Off by default: a runner service has no desktop, and a test that opens an
+    # editor window there crashes Unity.
+    NO_GRAPHICS=(-nographics)
+    if [ "${UNITY_TEST_GRAPHICS:-}" = "true" ]; then NO_GRAPHICS=(); fi
+    TEST_ARGS=(-batchmode ${NO_GRAPHICS[@]+"${NO_GRAPHICS[@]}"} -projectPath "${PROJECT}" -runTests
                -testPlatform "${MODE}" -testResults "${OUT_ARG}/results.xml" -logFile "${OUT_ARG}/Editor.log")
     if [ "${DRY_RUN}" -eq 1 ]; then
       printf '%s' "${EDITOR}"; printf ' %q' "${TEST_ARGS[@]}"; printf '\n'
