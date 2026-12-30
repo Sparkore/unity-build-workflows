@@ -153,7 +153,16 @@ if [ -n "${TEST_MODE}" ]; then
     OUT_ARG="${OUT}"
     if command -v cygpath >/dev/null 2>&1; then OUT_ARG="$(cygpath -m "${OUT}")"; fi
     # No -quit: -runTests exits by itself once the run is done.
-    TEST_ARGS=(-batchmode -nographics -projectPath "${PROJECT}" -runTests
+    # Windows keeps its graphics device: without one, every test that draws
+    # fails. The other hosts may have no display. UNITY_TEST_GRAPHICS=0 turns
+    # it off, =1 turns it on for them.
+    NO_GRAPHICS=(-nographics)
+    case "${UNITY_TEST_GRAPHICS:-}" in
+      1) NO_GRAPHICS=() ;;
+      0) ;;
+      *) if [ "${HOST_OS}" = windows ]; then NO_GRAPHICS=(); fi ;;
+    esac
+    TEST_ARGS=(-batchmode ${NO_GRAPHICS[@]+"${NO_GRAPHICS[@]}"} -projectPath "${PROJECT}" -runTests
                -testPlatform "${MODE}" -testResults "${OUT_ARG}/results.xml" -logFile "${OUT_ARG}/Editor.log")
     if [ "${DRY_RUN}" -eq 1 ]; then
       printf '%s' "${EDITOR}"; printf ' %q' "${TEST_ARGS[@]}"; printf '\n'

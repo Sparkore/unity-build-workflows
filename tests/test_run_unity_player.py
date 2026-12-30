@@ -168,6 +168,32 @@ def test_all_runs_editmode_then_playmode_and_never_fails_the_step(test_editor, t
     assert (tmp_path / "res" / "PlayMode").is_dir()
 
 
+@pytest.mark.parametrize("host,env,graphics", [
+    ("windows", {}, True), ("linux", {}, False), ("darwin", {}, False),
+    ("windows", {"UNITY_TEST_GRAPHICS": "0"}, False), ("linux", {"UNITY_TEST_GRAPHICS": "1"}, True)])
+def test_tests_keep_the_graphics_device_on_windows(test_editor, tmp_path, host, env, graphics):
+    """Tests that draw failed on the Windows runner under -nographics."""
+    fake, calls = test_editor
+    subprocess.run(["bash", str(SCRIPT), "--tests", "EditMode", "--project", "p", "--host-os", host,
+                    "--editor", str(fake)], capture_output=True, text=True, cwd=tmp_path, check=True,
+                   env=dict(os.environ, UNITY_FAST_CORES="0", **env))
+    assert ("-nographics" not in calls.read_text()) is graphics
+
+
+def test_failed_tests_are_listed_by_name(tmp_path):
+    results = tmp_path / "results.xml"
+    results.write_text(
+        '<test-run total="3" passed="1" failed="2">\n'
+        '<test-suite name="S" fullname="Not.A.Test" result="Failed">\n'
+        '<test-case id="1" name="A" fullname="Game.S.A" result="Passed"/>\n'
+        '<test-case id="2" name="B" fullname="Game.S.B(&quot;x&quot;,List&lt;int&gt;)" classname="S" result="Failed" asserts="0">\n'
+        '<failure/></test-case><test-case id="3" name="C" fullname="Game.S.C" result="Failed"/>\n'
+        '</test-suite></test-run>\n')
+    script = SCRIPT.parent / "list_failed_tests.sh"
+    r = subprocess.run(["bash", str(script), str(results)], capture_output=True, text=True, check=True)
+    assert r.stdout.splitlines() == ['Game.S.B("x",List<int>)', "Game.S.C"]
+
+
 def test_a_crash_without_results_fails_the_step_after_the_other_mode_ran(tmp_path):
     fake = tmp_path / "UnityCrash"
     fake.write_text(
