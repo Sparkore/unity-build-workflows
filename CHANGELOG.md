@@ -10,6 +10,13 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.14.0] — 2026-12-30
+
+### Added
+
+- **`pick-light-runner.yml`:** the jobs without Unity use GitHub's runner and move to `LIGHT_RUNNER_LABELS` by themselves when GitHub refuses to
+  start jobs. Its answer goes to the new input `light-runner-labels`. docs/RUNNER_AND_BUILD_ENGINE.md, "Jobs without Unity".
+
 ## [9.13.0] — 2026-12-30
 
 ### Added

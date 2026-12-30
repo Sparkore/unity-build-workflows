@@ -22,6 +22,11 @@ name: Sync runner choices
 on:
   workflow_call:
     inputs:
+      light-runner-labels:
+        description: Runner of the jobs without Unity, a JSON array. Empty = variable LIGHT_RUNNER_LABELS, else ubuntu-latest. See pick-light-runner.yml.
+        type: string
+        required: false
+        default: ''
       workflow-files:
         description: Caller workflows holding the marked Runner lines, one per line.
         required: false
@@ -59,7 +64,7 @@ permissions:
 jobs:
   sync:
     name: Sync runner choices
-    runs-on: ${{ fromJSON(vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
       - name: Checkout workflows
         uses: actions/checkout@v4
