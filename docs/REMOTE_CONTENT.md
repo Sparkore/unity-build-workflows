@@ -242,6 +242,20 @@ python3 scripts/content/publish_content.py fetch-baseline --root ServerData --pr
   [--asset-schema 1] [--unity-version 6000.6.7f1] [--targets '<json>'] [--github-output FILE]
 ```
 
+### Bundles of earlier builds
+
+Unity keeps the generated Gradle project in `Library/Bee/Android` between builds. A bundle's name carries its content
+hash, so every content change adds new files there, and Unity deletes only the ones its build record knows. After a
+Library was moved, copied or restored, the old bundles stay and every later app carries them. Nothing loads them.
+
+After each player build `scripts/build/check_stale_bundles.py` compares the `.bundle` files in the APK, AAB or IPA with
+`Assets/StreamingAssets/rc` and `Library/com.unity.addressables/aa`. A bundle this build did not make turns the job red,
+after the delivery. To fix it:
+
+- once: delete `Library/Bee/Android` in the runner's workspace (the next build is slower, the asset import is kept);
+- for good: delete them in the project, in an `IPostGenerateGradleAndroidProject` callback. GameFoundation's
+  `StaleBundleCleaner` does this.
+
 ### Templates
 
 - `templates/consumer-12-content-release.yml` (**Content / Release**) ships content to

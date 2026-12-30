@@ -10,7 +10,7 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
-## [9.18.0] — 2026-12-30
+## [9.19.0] — 2026-12-30
 
 ### Added
 
@@ -21,6 +21,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 - **Tests on a Windows runner run with a graphics device**, so tests that draw no longer fail there. `UNITY_TEST_GRAPHICS=0` in the runner's
   environment brings `-nographics` back. Linux and macOS are unchanged.
+
+## [9.18.0] — 2026-12-30
+
+### Added
+
+- **A build that carries Addressables bundles of earlier builds turns red.** `scripts/build/check_stale_bundles.py` compares the bundles in
+  the APK, AAB or IPA with what this build made. It runs after the delivery, so testers still get the build. docs/REMOTE_CONTENT.md, "Bundles
+  of earlier builds", has the fix.
 
 ## [9.17.0] — 2026-12-30
 
