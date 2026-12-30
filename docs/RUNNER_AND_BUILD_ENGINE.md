@@ -35,6 +35,8 @@ Use a **runner of its own**, not one that builds:
 
 - These jobs do a clean checkout. In the workspace of a Unity runner that deletes `Library/`.
 - They need Bash 4.4+, Python 3.10+ with PyYAML, GNU awk, sed and grep, `jq` and `gh` in front on the runner's `PATH`. macOS has none of the first five.
+- They expect an empty workspace, as on GitHub's machines: a sparse checkout of one job hides files from the next. Point
+  `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env` to a script that empties `$GITHUB_WORKSPACE`.
 - Register it with `--no-default-labels --labels ci-light`, so that no Unity job lands on it. The runner dropdown leaves it out.
 
 The store promotion workflows (Release / Android, Release / iOS) still use GitHub's runners.
