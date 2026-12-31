@@ -45,7 +45,7 @@ class StoreError(Exception):
 class Product:
     id: str
     store_id: str
-    price: Decimal
+    price: Decimal   # None = named in --off-sale, not in the CSV
     name: str
     description: str
     active: bool
@@ -248,6 +248,18 @@ class Change:
     error: str = ''
 
 
+def retire(ids, products, app_id):
+    """The products named in --off-sale, and the problems. They are not in the CSV any more, so only their sale state is compared."""
+    in_csv, retired, problems = {product.id for product in products}, [], []
+    for id in dict.fromkeys(i for i in re.split(r'[,\s]+', ids) if i):
+        id = id[len(app_id) + 1:] if id.startswith(app_id + '.') else id
+        if id in in_csv:
+            problems.append('%s: is in the CSV, so it cannot be in --off-sale. Remove its row, or set Active to FALSE' % id)
+        else:
+            retired.append(Product(id, '%s.%s' % (app_id, id), None, '', '', False))
+    return retired, problems
+
+
 def money(price):
     return '$%.2f' % price
 
@@ -275,6 +287,8 @@ def diff(product, state, screenshot=None):
         if not product.active:
             return []   # never sold: do not create it
         return [Change(product.id, 'product', 'missing', '%s, "%s"' % (money(product.price), product.name))]
+    if product.price is None:   # --off-sale: the CSV has no texts and no price for it
+        return [Change(product.id, 'sale', 'on sale', 'not on sale')] if state['active'] else []
 
     changes = []
     if (state['name'], state['description']) != (product.name, product.description):
@@ -287,6 +301,14 @@ def diff(product, state, screenshot=None):
     if screenshot and 'screenshot' in state and state['screenshot'] != md5(screenshot):
         changes.append(Change(product.id, 'screenshot', 'another picture' if state['screenshot'] else 'missing', os.path.basename(screenshot)))
     return changes
+
+
+def leftovers(store, products, states):
+    """Notes on products the CSV does not have, and on --off-sale names the store does not have."""
+    known = {product.store_id for product in products}
+    return ['%s is on %s but not in the CSV; %s' % (i, store, 'still on sale (--off-sale takes it off)' if states[i]['active'] else 'not on sale')
+            for i in sorted(states) if i not in known] + \
+           ['%s: --off-sale names it, but it is not on %s' % (p.id, store) for p in products if p.price is None and p.store_id not in states]
 
 
 def sync(store, products, apply, screenshots=None):
@@ -385,8 +407,7 @@ class GooglePlay:
         return {'currencyCode': 'USD', 'units': str(int(price)), 'nanos': int((price - int(price)) * 10 ** 9)}
 
     def notes(self, products, states):
-        known = {product.store_id for product in products}
-        return ['%s is on Google Play but not in the CSV; left alone' % i for i in sorted(states) if i not in known]
+        return leftovers(self.NAME, products, states)
 
     def convert(self, product):
         """The price in every country, by Google's own exchange rates, taxes and price patterns."""
@@ -504,7 +525,7 @@ class AppStore:
         wanted, states = {product.store_id for product in products}, {}
         iaps = self.all('/v1/apps/%s/inAppPurchasesV2' % self.apple_id)
         with ThreadPoolExecutor(READERS) as pool:   # about seven requests per product
-            read = pool.map(lambda iap: self.state(iap) if iap['attributes']['productId'] in wanted else {'review': iap['attributes'].get('state')}, iaps)
+            read = pool.map(lambda iap: self.state(iap) if iap['attributes']['productId'] in wanted else {'active': bool(self.countries(iap['id']))}, iaps)
             for iap, state in zip(iaps, read):
                 states[iap['attributes']['productId']] = state
         return states
@@ -513,17 +534,20 @@ class AppStore:
         id = iap['id']
         version, text = self.text(id)
         price, other_prices = self.price(id)
-        availability = self.get('/v2/inAppPurchases/%s/inAppPurchaseAvailability' % id)
-        countries = []
-        if availability and availability.get('data'):
-            countries = self.all('/v1/inAppPurchaseAvailabilities/%s/availableTerritories' % availability['data']['id'])
         attributes = text['attributes'] if text else {}
-        state = {'name': attributes.get('name', ''), 'description': attributes.get('description') or '', 'price': price, 'active': bool(countries),
+        state = {'name': attributes.get('name', ''), 'description': attributes.get('description') or '', 'price': price, 'active': bool(self.countries(id)),
                  'id': id, 'review': iap['attributes'].get('state'), 'version': version, 'text': text, 'other_prices': other_prices}
         if self.screenshots:   # one more request per product, only when there are pictures to compare
             shot = self.screenshot(id)
             state['screenshot'] = shot['attributes'].get('sourceFileChecksum') if shot and self.delivery(shot) != 'FAILED' else None
         return state
+
+    def countries(self, id):
+        """The countries it is on sale in."""
+        availability = self.get('/v2/inAppPurchases/%s/inAppPurchaseAvailability' % id)
+        if not availability or not availability.get('data'):
+            return []
+        return self.all('/v1/inAppPurchaseAvailabilities/%s/availableTerritories' % availability['data']['id'])
 
     def screenshot(self, id):
         return (self.get('/v2/inAppPurchases/%s/appStoreReviewScreenshot' % id) or {}).get('data')
@@ -588,9 +612,9 @@ class AppStore:
 
     def notes(self, products, states):
         known = {product.store_id: product for product in products}
-        notes = ['%s is on the App Store but not in the CSV; left alone' % i for i in sorted(states) if i not in known]
+        notes = leftovers('the ' + self.NAME, products, states)
         for store_id, state in sorted(states.items()):
-            if store_id not in known:
+            if store_id not in known or known[store_id].price is None:
                 continue
             if state['review'] == 'MISSING_METADATA':
                 notes.append('%s: MISSING_METADATA. Usually the review screenshot (--screenshots, or by hand in App Store Connect)' % known[store_id].id)
@@ -682,6 +706,7 @@ def main(argv=None, stores=(GooglePlay, AppStore)):
     parser.add_argument('--app-id', required=True, help='Android package name / iOS bundle id')
     parser.add_argument('--store', choices=('both', 'google', 'apple'), default='both')
     parser.add_argument('--mode', choices=('check', 'apply'), default='check')
+    parser.add_argument('--off-sale', default='', help='products that are no longer in the CSV and must not be on sale, by Id or store ID, comma-separated')
     parser.add_argument('--screenshots', default='', help='folder with <store ID>.png pictures for the App Store review')
     parser.add_argument('--json', help='write the result to this file')
     parser.add_argument('--summary', help='append the result as Markdown to this file')
@@ -698,6 +723,8 @@ def main(argv=None, stores=(GooglePlay, AppStore)):
         parser.error(str(e))
 
     products, problems = read_products(args.csv, args.app_id)
+    retired, more = retire(args.off_sale, products, args.app_id)
+    products, problems = products + retired, problems + more
     report = {'mode': args.mode, 'appId': args.app_id, 'csv': args.csv, 'problems': problems, 'stores': {}}
     if not problems:
         for key, store in zip(('google', 'apple'), stores):

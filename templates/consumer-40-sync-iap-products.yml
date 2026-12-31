@@ -32,6 +32,12 @@ on:
         type: choice
         options: ['both', 'google', 'apple']
 
+      off-sale:
+        description: "GENERAL · Products no longer in the CSV to take off sale, by Id, comma-separated (never deleted)"
+        required: false
+        default: ''
+        type: string
+
       version:
         description: "GENERAL · Data version, e.g. 1.2.0 (blank = the active version)"
         required: false
@@ -68,7 +74,10 @@ jobs:
       toolkit-ref: 'v9'
       csv-path: 'Assets/Resources/BlueprintData/{version}/IapProduct.csv'
       version-file: 'Assets/Resources/GameConfigs/BlueprintConfig.asset'
+      # Store keys in a GitHub Environment (a publisher's account)? Then a check needs it too:
+      # check-environment: 'production'
       mode: ${{ inputs.mode }}
       store: ${{ inputs.store }}
+      off-sale: ${{ inputs.off-sale }}
       version: ${{ inputs.version }}
       app-id: ${{ inputs.app-id || vars.ANDROID_PACKAGE_NAME }}
