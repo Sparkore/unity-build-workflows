@@ -92,6 +92,15 @@ class TestSuspects:
         history = self.usual(size=150)
         assert self.run(history, 10, size=170) == ["size"] and self.run(history, 11, size=150) == [] and self.run(history, 12, size=168) == ["size"]
 
+    def test_size_is_compared_with_the_smallest_build(self):
+        history = {}
+        assert all(self.run(history, number, size=235) == [] for number in range(10)) and self.run(history, 10, size=185) == []
+        assert self.run(history, 11, size=197) == ["size"], "the median is still 235"
+        assert self.run(history, 12, size=198) == []
+        history = {}
+        grown = [185 + 2 * number for number in range(20) if self.run(history, number, size=185 + 2 * number)]
+        assert grown == [195, 205, 217], "a little every build is said too"
+
     def test_noisy_metric_needs_two_builds(self):
         history = self.usual(fps=50)
         assert self.run(history, 10, fps=35) == [] and self.run(history, 11, fps=50) == []
@@ -499,7 +508,7 @@ class TestStats:
         found = self.fields(given, tmp_path, {"sizeMb": 154})
         assert "Crash: **0**" in found["Stability"] and "ANR: **0**" in found["Stability"] and "2 launches, 1m 43s" in found["Stability"]
         assert "**45 FPS** on average (usually 47)" in found["Performance"] and "**30 FPS** `b`" in found["Performance"] and "**1.9 s**" in found["Performance"] and "0.1 s: **10**" in found["Performance"]
-        assert "highest: **1100 MB**" in found["Resources"] and "Home: **15 s**" in found["Resources"] and "Home: **12 s**" in found["Resources"] and "**154 MB** (usually 150)" in found["Resources"]
+        assert "highest: **1100 MB**" in found["Resources"] and "Home: **15 s**" in found["Resources"] and "Home: **12 s**" in found["Resources"] and "**154 MB** (build before 150)" in found["Resources"]
         assert "Emulator Phone" in found["Devices"] and "not what a phone reaches" in found["Devices"] and "°C" not in found["Devices"]
 
     def tiers(self, tmp_path):
@@ -572,6 +581,8 @@ class TestStats:
         history = {"builds": [build(1, 40), build(2, 50), build(3, 60), build(4, 1, **{"fps|c|d1": 1}), build(9, 5)]}
         assert find_suspects.usual(now, "9", history) == {"fps": 55}
         assert find_suspects.usual(now, "9", {"builds": history["builds"][:2]}) == {}
+        sizes = {"builds": [{"build": str(number), "values": {"size||": size}} for number, size in enumerate((235, 184, 185))]}
+        assert find_suspects.usual({"size||": 197}, "9", sizes) == {"size": 185}, "the build before, not the median"
 
 
 class TestWords:

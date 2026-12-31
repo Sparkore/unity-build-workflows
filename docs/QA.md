@@ -23,7 +23,7 @@ In Discord: **one report per build**, with everything to judge it by without ope
 | Device tiers | only when the suite has a plan for every device: a column for each device, a row for each figure ([Device tiers](#device-tiers)) |
 | Tests, devices, build | passed per plan, figures per device (an emulator is named as one), version, commit, and which remote content was played (from the game's `[RemoteContent]` log line) |
 
-A figure has "(usually 54)" behind it when at least three earlier builds played the same tests in the same environment. The report has no limits of its own: only a failed test or a [suspicious](#suspicious) figure calls somebody.
+The APK size has the size of the build before behind it. Another figure has "(usually 54)" behind it when at least three earlier builds played the same tests in the same environment. The report has no limits of its own: only a failed test or a [suspicious](#suspicious) figure calls somebody.
 
 - **Nothing failed:** the report is a reply to CI's message about the build, in the thread where people take the build from.
 - **A test failed:** a thread of its own (see [The Discord channel](#the-discord-channel)) with the build and the report. Then **one message for each failure**: what happened in plain words (`scripts/qa/report_words.py`, in the language of `discord.json`), what the bot was doing, its own words, and the one picture of that moment. Tests that passed get no message of their own. A crash or a hang adds the crash log or the last picture.
@@ -160,7 +160,7 @@ The account can then change everything in this folder and nothing else in the dr
 
 | Metric | Reported when | Builds in a row |
 |---|---|---|
-| `size` APK | +5% and 5 MB | 1 |
+| `size` APK | +5% and 5 MB over the **smallest** of the last 15 builds, from the 2nd build on | 1 |
 | `fps` average of a test | -15% and 5 fps | 2 |
 | `hitches` frames over 100 ms | +50% and 5 | 2 |
 | `memory` Unity's, at the end of a test | +10% and 30 MB | 1 |

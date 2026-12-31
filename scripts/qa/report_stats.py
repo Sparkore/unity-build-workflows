@@ -133,8 +133,8 @@ def fields(suite, build, folder, say, brief=False):
     table = tier_table(suite, folder, say)
     in_table = brief and bool(table)
 
-    def than(metric, text="{:.0f}"):
-        return f" ({say['usual']} {text.format(usual[metric])})" if usual.get(metric) else ""
+    def than(metric, text="{:.0f}", word="usual"):
+        return f" ({say[word]} {text.format(usual[metric])})" if usual.get(metric) else ""
 
     safe = stability(suite)
     lines = [f"{'🔴' if safe[name] else '🟢'} {say[name]}: **{safe[name]}**" for name in ("crashes", "anrs", "hangs")]
@@ -153,7 +153,7 @@ def fields(suite, build, folder, say, brief=False):
     needs = resources(suite, build, folder)
     lines = [f"{say['memory']}: **{needs['memory']} MB**" if needs["memory"] and not in_table else "", f"{say['unity']}: **{needs['unity']} MB**{than('memory')}" if needs["unity"] else "",
              f"{say['load']}: **{needs['load']:.0f} s**{than('load')}" if needs["load"] and not in_table else "", f"{say['reload']}: **{needs['reload']:.0f} s**" if needs["reload"] else "",
-             f"{say['size']}: **{needs['size']:g} MB**{than('size')}" if needs["size"] else ""]
+             f"{say['size']}: **{needs['size']:g} MB**{than('size', word='before')}" if needs["size"] else ""]
     if any(lines):
         found.append({"name": f"💾 {say['resources']}", "value": "\n".join(filter(None, lines)), "inline": True})
 

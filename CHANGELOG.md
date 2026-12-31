@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.19.1] — 2026-12-31
+
+### Fixed
+
+- **QA report, APK size:** a build is compared with the smallest of the last 15 builds, not with their median, and from the 2nd build on. After a
+  build got much smaller the median stayed high for weeks and growth was not reported; growth of a little per build was never reported. The report
+  shows the size of the build before ("197 MB (build before 185)"). docs/QA.md, "Suspicious".
+
 ## [9.19.0] — 2026-12-30
 
 ### Added
