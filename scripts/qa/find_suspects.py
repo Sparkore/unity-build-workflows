@@ -7,6 +7,9 @@ Writes suspects.json, and usual.json with what the last builds had, next to suit
 suspect. The history is a small file on the runner PC, outside the checkout; no GitHub cache. Compared with the median of the last
 builds, for the same test on the same device, once there are MIN_BUILDS of them.
 
+The size of a build has no noise, so it is compared with the smallest of the last builds (`"with": "smallest"`), from the 2nd build on. The
+median hides growth: after a build got much smaller it stays high for weeks, and it follows a build that grows a little every day.
+
 A finding needs `percent` AND `least` (a small number moves by many percent for nothing), `builds` times in a row for what is noisy.
 What was reported once is the new normal, so a build that stays bigger is reported once and not every day. `max` is a limit of its own
 and needs no history. The project changes any of it in qa.json, or switches a metric off:
@@ -23,7 +26,7 @@ from pathlib import Path
 KEEP, MIN_BUILDS = 15, 5
 MIN_USUAL = 3   # builds before "usually" is said
 METRICS = {
-    "size": {"title": "Build size", "unit": "MB", "percent": 5, "least": 5},
+    "size": {"title": "Build size", "unit": "MB", "percent": 5, "least": 5, "with": "smallest"},
     "fps": {"title": "FPS", "unit": "fps", "percent": 15, "least": 5, "builds": 2, "lower": True},
     "hitches": {"title": "Frames over 100 ms", "unit": "", "percent": 50, "least": 5, "builds": 2},
     "memory": {"title": "Memory", "unit": "MB", "percent": 10, "least": 30},
@@ -77,10 +80,11 @@ def overall(values):
 
 
 def usual(values, number, history):
-    """{metric: median of the last builds}, only of builds that played the same tests."""
+    """{metric: median of the last builds}, only of builds that played the same tests. The size is the one of the build before."""
     now, builds = overall(values), [overall(entry["values"]) for entry in history.get("builds", []) if entry["build"] != number]
     before = {metric: [build[metric][0] for build in builds if metric in build and build[metric][1] == tests] for metric, (_, tests) in now.items()}
-    return {metric: round(statistics.median(seen), 1) for metric, seen in before.items() if len(seen) >= MIN_USUAL}
+    found = {metric: round(statistics.median(seen), 1) for metric, seen in before.items() if len(seen) >= MIN_USUAL}
+    return {**found, "size": before["size"][-1]} if before.get("size") else found
 
 
 def rules_of(config):
@@ -103,7 +107,10 @@ def compare(values, number, history, rules):
         if not rule:
             continue
         before = [entry["values"][key] for entry in builds if key in entry["values"]]
-        usual = statistics.median(before) if len(before) >= MIN_BUILDS else None
+        if rule.get("with") == "smallest":
+            usual = min(before, default=None)
+        else:
+            usual = statistics.median(before) if len(before) >= MIN_BUILDS else None
         reported = normal.get(key, {})
         if reported and reported["build"] == number:
             reported = {}                 # the same build again: say it again
