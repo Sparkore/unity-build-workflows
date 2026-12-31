@@ -40,6 +40,11 @@ on:
         required: false
         default: 'both'
         type: string
+      off-sale:
+        description: Products that are no longer in the CSV and must not be on sale, by Id, comma-separated. `check` shows them, `apply` takes them off sale. Never deleted.
+        required: false
+        default: ''
+        type: string
       version:
         description: Value for `{version}` in csv-path. Empty = read it from version-file.
         required: false
@@ -56,9 +61,14 @@ on:
         default: 'currentBlueprintVersion'
         type: string
       apply-environment:
-        description: GitHub Environment of a run that writes. Give it required reviewers to have every write approved. A check uses none.
+        description: GitHub Environment of a run that writes. Give it required reviewers to have every write approved. A check uses `check-environment`.
         required: false
         default: 'production'
+        type: string
+      check-environment:
+        description: GitHub Environment of a run that only compares. Set it when the store keys are in an environment. Empty = the keys of the repository. With required reviewers, a check waits too.
+        required: false
+        default: ''
         type: string
       toolkit-repo:
         description: Toolkit repository (owner/repo) the sync script comes from.
@@ -93,7 +103,7 @@ jobs:
     # A clean GitHub machine: no Unity is needed. With LIGHT_RUNNER_LABELS the store keys reach that runner.
     runs-on: ${{ fromJSON(inputs.light-runner-labels || vars.LIGHT_RUNNER_LABELS || '["ubuntu-latest"]') }}
     timeout-minutes: 20
-    environment: ${{ inputs.mode == 'apply' && inputs.apply-environment || '' }}
+    environment: ${{ inputs.mode == 'apply' && inputs.apply-environment || inputs.check-environment }}
     # Two runs must not write at the same time, and a run that writes is never cut short.
     concurrency:
       group: sync-iap-products-${{ inputs.app-id }}
@@ -122,6 +132,7 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           STORE: ${{ inputs.store }}
+          OFF_SALE: ${{ inputs.off-sale }}
           APP_ID: ${{ inputs.app-id }}
           CSV_PATH: ${{ inputs.csv-path }}
           CSV_VERSION: ${{ inputs.version }}
@@ -134,7 +145,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           python3 .toolkit/scripts/iap/sync_iap_products.py \
-            --mode "$MODE" --store "$STORE" --app-id "$APP_ID" \
+            --mode "$MODE" --store "$STORE" --off-sale "$OFF_SALE" --app-id "$APP_ID" \
             --csv "$CSV_PATH" --version "$CSV_VERSION" --version-file "$VERSION_FILE" --version-key "$VERSION_KEY" \
             --json iap-products.json --summary "$GITHUB_STEP_SUMMARY"
 

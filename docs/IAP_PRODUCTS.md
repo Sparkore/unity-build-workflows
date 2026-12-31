@@ -63,12 +63,14 @@ When the CSV is in a folder per data version, write `{version}` in `csv-path`. I
 | `mode` | `check` | `check` compares, `apply` writes and then reads the stores again |
 | `store` | `both` | `both`, `google`, `apple` |
 | `version`, `version-file`, `version-key` | | See above |
+| `off-sale` | | Products that are no longer in the CSV and must not be on sale, by `Id`, comma-separated |
 | `apply-environment` | `production` | GitHub Environment of an `apply` run |
+| `check-environment` | | GitHub Environment of a `check` run. Set it when the store keys are in an environment, else a check signs in with the repository's keys, or none |
 | `toolkit-repo`, `toolkit-ref` | `Sparkore/unity-build-workflows`, `v7` | Where the script comes from. Keep the ref equal to the one in `uses:` |
 
 ## What a sync does
 
-- It never deletes a product. One that is not in the CSV is only reported.
+- It never deletes a product. One that is not in the CSV is only reported, with whether it is still on sale. To stop selling it, name it in `off-sale` (`--off-sale` in a local run). A row in the CSV puts it back on sale later; a deleted ID could never be used again.
 - A price is its own line in the report, in bold.
 - Google Play: every other country gets the store's conversion of the USA price. A new price replaces the prices of all countries. Countries taken off sale by hand stay off.
 - App Store: the USA is the base; Apple derives the other countries. A new price is refused when prices were set by hand for other countries or a later date.

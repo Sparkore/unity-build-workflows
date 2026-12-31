@@ -212,8 +212,24 @@ class StoreContract:
         count = len(self.writes())
         result = self.sync([A, edit(A, id='pack_c', store_id=APP + '.pack_c', active=False)])
         self.assertEqual('same', result['status'])
-        self.assertTrue(any(APP + '.pack_b' in note and 'left alone' in note for note in result['notes']))
+        self.assertTrue(any(APP + '.pack_b' in note and 'still on sale' in note for note in result['notes']))
         self.assertEqual(count, len(self.writes()))
+        self.assertFalse([c for c in self.fake.calls if c[0] == 'DELETE' or 'elete' in c[1]])
+
+    def test_off_sale_takes_a_product_out_of_the_store_that_left_the_csv(self):
+        b = edit(A, id='pack_b', store_id=APP + '.pack_b')
+        self.sync([A, b])
+        (gone, typo), problems = iap.retire('pack_b, %s.pack_x' % APP, [A], APP)
+        self.assertEqual(([], b.store_id, APP + '.pack_x'), (problems, gone.store_id, typo.store_id))
+        count = len(self.writes())
+        result = self.sync([A, gone, typo], apply=False)
+        self.assertEqual([('pack_b', 'sale', 'not on sale')], [(c['product'], c['field'], c['new']) for c in result['changes']])
+        self.assertEqual(['pack_x'], [note.split(':')[0] for note in result['notes'] if 'names it' in note])
+        self.assertEqual(count, len(self.writes()))
+        self.assertEqual('applied', self.sync([A, gone])['status'])
+        self.assertEqual('same', self.sync([A, gone])['status'])
+        self.assertTrue(any(b.store_id in note and note.endswith('; not on sale') for note in self.sync([A])['notes']))
+        self.assertEqual('applied', self.sync([A, b])['status'])   # back in the CSV: on sale again, texts and price were kept
         self.assertFalse([c for c in self.fake.calls if c[0] == 'DELETE' or 'elete' in c[1]])
 
     def test_one_failing_product_does_not_stop_the_others(self):
@@ -342,6 +358,12 @@ class CsvTests(unittest.TestCase):
             with open(out) as f:
                 self.assertEqual({}, json.load(f)['stores'])
 
+    def test_off_sale_refuses_a_product_of_the_csv(self):
+        for name in ('pack_a', APP + '.pack_a'):
+            retired, problems = iap.retire(name, [A], APP)
+            self.assertEqual(([], 1), (retired, len(problems)))
+        self.assertEqual(([], []), iap.retire(' , ', [A], APP))
+
     def test_version_in_the_csv_path(self):
         with tempfile.TemporaryDirectory() as folder:
             asset = os.path.join(folder, 'Config.asset')
@@ -382,6 +404,8 @@ class WorkflowTests(unittest.TestCase):
         inputs, job = workflow[True]['workflow_call']['inputs'], workflow['jobs']['sync']
         self.assertEqual(('check', 'production'), (inputs['mode']['default'], inputs['apply-environment']['default']))
         self.assertIn("inputs.mode == 'apply' && inputs.apply-environment", job['environment'])
+        self.assertTrue(job['environment'].endswith('|| inputs.check-environment }}'))
+        self.assertEqual('', inputs['check-environment']['default'])
         self.assertFalse(job['concurrency']['cancel-in-progress'])
         self.assertEqual([], [step['name'] for step in job['steps'] if 'secrets.' in step.get('run', '')])
 

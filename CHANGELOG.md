@@ -10,6 +10,14 @@ The public API is the set of reusable workflow inputs/outputs documented in [doc
 
 ## [Unreleased]
 
+## [9.20.0] — 2026-12-31
+
+### Added
+
+- **IAP products: `off-sale`** takes products off sale that are no longer in the CSV. The report now says whether such a product is still on sale.
+- **IAP products: `check-environment`.** A `check` used the store keys of the repository even when `apply` used those of an environment, so it
+  could not read a publisher's App Store. Set it to the environment that holds the keys. docs/IAP_PRODUCTS.md.
+
 ## [9.19.1] — 2026-12-31
 
 ### Fixed
